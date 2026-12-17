@@ -1,5 +1,4 @@
 import hashlib
-import hmac
 import json
 import math
 import threading
@@ -31,7 +30,7 @@ DEFAULT_MAX_TOKENS = 1800
 
 SESSION_CALL_LIMIT = 10
 MIN_SECONDS_BETWEEN_CALLS = 10
-DEFAULT_DAILY_LIMIT = 100          # all sessions together
+DEFAULT_DAILY_LIMIT = 20          # all sessions together
 ASTIG_RATIO_WARN = 0.75            # provisional, from one failed validation group
 
 SYSTEM_PROMPT = (
@@ -215,18 +214,16 @@ def render_ai_science():
     st.subheader("Claude Scientific Interpretation")
 
     st.caption(
-        "The JSON above is sent to Anthropic's API. The reply is "
-        "AI-generated commentary, not a measurement."
+        "Generate Scientific Interpretation sends the JSON above to Anthropic. "
+        "Only submit data you may share. AI commentary is not a measurement."
     )
 
     try:
-        api_key = st.secrets.get("ANTHROPIC_API_KEY", "")
-        access_code = st.secrets.get("AI_ACCESS_CODE", "")
+        api_key = str(st.secrets.get("ANTHROPIC_API_KEY", "")).strip()
         configured_models = st.secrets.get("AI_MODELS", None)
-        daily_limit = int(st.secrets.get("AI_DAILY_LIMIT", DEFAULT_DAILY_LIMIT))
+        daily_limit = max(0, int(st.secrets.get("AI_DAILY_LIMIT", DEFAULT_DAILY_LIMIT)))
     except Exception:
         api_key = ""
-        access_code = ""
         configured_models = None
         daily_limit = DEFAULT_DAILY_LIMIT
 
@@ -241,19 +238,9 @@ def render_ai_science():
     model = model_options[selected]
     max_tokens = MAX_TOKENS.get(selected, DEFAULT_MAX_TOKENS)
 
-    if not api_key or not access_code:
+    if not api_key:
         st.info("Live AI requires secure configuration.")
         return
-
-    entered = st.text_input(
-        "AI access code",
-        type="password"
-    )
-
-    authorized = hmac.compare_digest(
-        entered.encode(),
-        access_code.encode()
-    )
 
     request = {
         "analysis_type": mode,
@@ -284,10 +271,7 @@ def render_ai_science():
         (model + mode + payload).encode()
     ).hexdigest()
 
-    if st.button(
-        "Generate Scientific Interpretation",
-        disabled=not authorized
-    ):
+    if st.button("Generate Scientific Interpretation"):
         now = time.monotonic()
         last_call = st.session_state.get("last_ai_call")
 
@@ -393,7 +377,7 @@ def render_ai_science():
 
     saved = st.session_state.get("tem_report")
 
-    if authorized and saved and saved["id"] == report_id:
+    if saved and saved["id"] == report_id:
 
         st.caption(f'Model: {saved["model"]}')
 

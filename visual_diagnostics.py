@@ -3,7 +3,6 @@ import base64
 import csv
 import math
 import hashlib
-import hmac
 import io
 import json
 import time
@@ -16,7 +15,7 @@ from PIL import Image
 
 MAX_FILE = 16 * 1024 * 1024
 MAX_SIDE = 1024
-MODEL = "claude-fable-5-2"
+MODEL = "claude-sonnet-5-5"
 MAX_VISUAL_CALLS = 5
 MAX_ALL_AI_CALLS = 10
 
@@ -1339,19 +1338,16 @@ def render_visual_diagnostics(preferred_mode=None, shared_input=None):
         st.caption("For optional Claude interpretation of the same file, select AI Scientific Assistant.")
         return
     try:
-        key=str(st.secrets.get("ANTHROPIC_API_KEY","")); code=str(st.secrets.get("AI_ACCESS_CODE",""))
+        key=str(st.secrets.get("ANTHROPIC_API_KEY","")).strip()
         model_id=str(st.secrets.get("AI_VISION_MODEL",MODEL)).strip() or MODEL
-        daily_limit=max(0,int(st.secrets.get("AI_DAILY_LIMIT",100)))
+        daily_limit=max(0,int(st.secrets.get("AI_DAILY_LIMIT",20)))
     except Exception:
-        key,code,model_id,daily_limit="","",MODEL,100
-    if not key or not code:
+        key,model_id,daily_limit="",MODEL,20
+    if not key:
         st.info("Claude review is not configured. Numerical reports remain available.")
         return
     with st.expander("Claude scientific interpretation",expanded=True):
-        st.caption("Unlocking sends rendered images and numerical results to Claude. Upload only data you are authorized to share.")
-        entered=st.text_input("Reviewer access code",type="password",key="unified_ai_code")
-        auth=hmac.compare_digest(entered.encode(),code.encode())
-        if not auth:return
+        st.caption("Generating an interpretation sends rendered images and numerical results to Claude. Only submit data you are authorized to share.")
         reports=st.session_state.setdefault("unified_ai_reports",{})
         ai_signature=hashlib.sha256((signature+model_id+json.dumps(out.get("user_confirmed_phase_fit"),sort_keys=True)).encode()).hexdigest()
         if reports.get(ai_signature,{}).get("error"):

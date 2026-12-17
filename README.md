@@ -15,7 +15,7 @@ Developed for the TEM-view Hackathon 2026.
 - Radial diffraction matching (Au, Si, SrTiO3), conditional wide lattice refinement, peak plots.
 - Saved predictions, including byte-identical aliases and original CTF scores.
 - Group-aware paired simulation validation and explicit limits on interpretation.
-- Optional, reviewer-authorized AI narrative; never in the numerical estimation path.
+- Optional, public AI narrative; never in the numerical estimation path.
 
 ## Scientific evidence
 
@@ -90,13 +90,14 @@ guessed or frozen from a different operating environment: capture the exact
 working deployment versions with `python -m pip freeze > requirements-lock.txt`
 after confirming the application works, then commit that lock separately.
 
-Optional AI configuration: set ANTHROPIC_API_KEY and AI_ACCESS_CODE privately in
-Streamlit Secrets. AI_VISION_MODEL can override the default visual-review model;
+Optional AI configuration: set ANTHROPIC_API_KEY privately in Streamlit Secrets.
+Public visitors do not need an access code; they can explicitly request AI interpretation. AI_VISION_MODEL can override the default visual-review model;
 AI_MODELS controls the JSON assistant choices. AI_DAILY_LIMIT controls the shared
-in-process daily attempt budget. Session attempt limits and cooldown apply to both
+in-process daily attempt budget (default 20; set to 0 to disable new AI requests). Session attempt limits and cooldown apply to both
 AI routes; failed attempts can be manually retried, never silently repeated.
-Do not commit secrets. Daily counters are process-local, reset on restart, and
-are not a hard billing cap. Configure provider spending limits before public use.
+Do not commit secrets. Any visitor can use your API quota. Counters are process-local,
+reset on restart, and are not a hard billing cap. Configure provider spending limits
+before public use, and add stronger persistent abuse controls if traffic increases.
 
 ## Acknowledgments
 
