@@ -1,62 +1,104 @@
-# TEM-Insight
+# TEM-Insight — Scientific Reliability Upgrade
 
-## Dose-Adaptive and Bias-Corrected Physics-Informed
-## Analysis of TEM Images and Electron Diffraction Patterns
+Physics-informed analysis of TEM images and cubic electron diffraction patterns.
+Developed for the TEM-view Hackathon 2026.
 
-### Overview
+## Application
 
-TEM-Insight is a physics-informed computational framework
-developed for the TEM-view Hackathon 2026.
+- One shared upload for all applicable tools during a browser session.
+- FFT and directional spectra; experimental raw-image CTF sector fit, always review-required.
+- **Estimator-specific** legacy defocus bias correction. General manually supplied fit values
+  are not silently clipped. Historical challenge clipping is an explicit opt-in.
+- Original score below 0.4 or missing score requires review; out-of-challenge-range
+  parameters are flagged separately. The astigmatism/defocus ratio is a caution only.
+- Exact public challenge input fingerprints for calibration, not ground truth.
+- Radial diffraction matching (Au, Si, SrTiO3), conditional wide lattice refinement, peak plots.
+- Saved predictions, including byte-identical aliases and original CTF scores.
+- Group-aware paired simulation validation and explicit limits on interpretation.
+- Optional, reviewer-authorized AI narrative; never in the numerical estimation path.
 
-### Features
+## Scientific evidence
 
-- Robust median defocus bias correction
-- Automatic diffraction peak detection
-- Subpixel peak localization
-- Crystal identification: Au, Si and SrTiO3
-- Multi-peak lattice parameter estimation
-- Interactive Streamlit interface
-- Batch predictions for 92 challenge cases
+Held-out simulations: 32 images from eight independent optical parameter groups.
+Original versus corrected defocus MAE: 2.4878 and 1.8966 nm (23.8% reduction).
+Seven of eight groups improved. Mean group improvement: 0.5911 nm
+(exploratory 95% paired group-bootstrap interval 0.1506 to 0.8927 nm).
+On this same dataset, the provisional score screen accepts 28/32 images
+and detects four large-error images, all belonging to a single simulated group.
+Accepted-case MAE is 0.2965 nm, conditional on screening. Threshold selection has
+not been independently established. This is not experimental validation.
+Historical benchmark columns are simulation metrics, not official challenge scores.
+Dose-adaptive refitting was tested but did not improve on bias correction;
+dose-adaptive superiority is not established.
 
-### Methodology
+## Reproduce and audit (without overwriting predictions.csv)
 
-Part A: Contrast transfer function estimation, systematic
-bias characterization and robust median correction.
+The historical 60-row CTF baseline is included, recovered from the previously saved CSV.
+It contains fitted values, not the original image-acquisition code. The 60 CTF
+predictions reproduce the saved submission within 1e-7, with zero field differences.
+Original low-score cases: ctf-000, -001, -027, -041. The 92-row official-format saved
+predictions.csv is unchanged. Ground truth is still hidden.
 
-Part B: Reciprocal-space calibration, crystallographic
-reflection matching and robust lattice optimization.
+```bash
+python generate_predictions.py
+python generate_predictions.py --challenge-zip /path/to/TEM-view-hackathon-2026-main.zip
+```
 
-### Results
+Alternatively pass --data-root pointing to the challenge-03 data directory. The script
+writes a separate regenerated/ directory, row audit, differences and manifest.
+The default diffraction method is the original geometric-centre classifier. The
+historical gold refinement procedure is not fully documented; an experimental
+--au-method radial111 is available for comparison, not automatic substitution.
+A difference does not imply ground-truth error. Full 32-case diffraction
+reproduction was not verified in the limited local runtime.
 
-| Metric | Baseline | Bias corrected |
-|---|---:|---:|
-| Calibration defocus MAE (nm) | 1.2625 | 0.5352 |
-| Validation defocus MAE (nm) | 2.4878 | 1.8966 |
-| Validation benchmark score | 77.5173 | 79.7110 |
+## Experimental centre benchmark (NOT enabled in production)
 
-Held-out simulation defocus MAE reduction: 23.8%.
+```bash
+python benchmark_center_refinement.py
+python benchmark_center_refinement.py --beam blocked --out-dir center_benchmark_blocked
+```
 
-### Limitations
+The default 60 toy patterns test 3 materials, 4 shifts (0,2,5,8 pixels), 5 fresh draws,
+a perturbed known lattice parameter, a [110] zone, rotation and Poisson noise.
+Both methods use identical original detected peaks, classification and lattice-fit
+functions. A strong direct beam provides a guarded initial centre; mutual opposite
+pairs refine it. Unresolved direct beams fall back to the geometric centre. The
+candidate has passed centre-only tests with ideal peak coordinates, not the
+complete image-level benchmark. It is not enabled, even if a toy benchmark passes.
+A wider test with missing spots, beam stops, distortion, camera lengths, low dose,
+and independent experimental standards is required. Statistical comparisons are
+paired on common usable cases and counts of lost/new usable cases are separate.
 
-Gaussian dose-adaptive refitting did not provide additional
-improvement over bias correction alone.
+The stand-alone ctf_fit.py, lattice_fit.py, advanced_diffraction.py and
+advanced_lattice_ui.py remain experimental/legacy tools. They are not used as
+validated production estimators. Current diffraction uses geometric centre and
+reference-informed radial shell fits. Border peaks, phase ambiguity, calibration
+uncertainty and lack of diffraction truth remain limitations. No lattice-error
+interval or inferred physical strain is claimed.
 
-The application corrects existing CTF estimates but does
-not yet perform live CTF fitting from raw TEM images.
+## Run locally
 
-Diffraction predictions are limited to the three candidate
-materials. Official ground-truth scores remain unknown.
-
-### Run locally
-
+```bash
 pip install -r requirements.txt
-
+python -m unittest -v test_reliability
 streamlit run app.py
+```
 
-### Acknowledgments
+All direct dependencies including Pillow are declared. Package versions are not
+guessed or frozen from a different operating environment: capture the exact
+working deployment versions with `python -m pip freeze > requirements-lock.txt`
+after confirming the application works, then commit that lock separately.
 
-Advanced-EM TEM-view Hackathon 2026.
+Optional AI configuration: set ANTHROPIC_API_KEY and AI_ACCESS_CODE privately in
+Streamlit Secrets. AI_VISION_MODEL can override the default visual-review model;
+AI_MODELS controls the JSON assistant choices. AI_DAILY_LIMIT controls the shared
+in-process daily attempt budget. Session attempt limits and cooldown apply to both
+AI routes; failed attempts can be manually retried, never silently repeated.
+Do not commit secrets. Daily counters are process-local, reset on restart, and
+are not a hard billing cap. Configure provider spending limits before public use.
 
-Challenge 03: Analysis Ground Truth.
+## Acknowledgments
 
+Advanced-EM TEM-view Hackathon 2026, Challenge 03: Analysis Ground Truth.
 https://github.com/Advanced-EM/TEM-view-hackathon-2026

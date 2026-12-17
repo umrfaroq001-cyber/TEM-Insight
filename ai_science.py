@@ -80,7 +80,7 @@ def _global_allow(limit):
 def screen_ctf(result, threshold):
     """Return (score, reasons). Raises if the score is missing or invalid."""
     score = float(result["score"])
-    if not math.isfinite(score):
+    if not math.isfinite(score) or not 0 <= score <= 1:
         raise ValueError()
 
     reasons = []
@@ -89,21 +89,6 @@ def screen_ctf(result, threshold):
             f"Fit score {score:.3f} is below the screening threshold "
             f"{threshold:.3f}."
         )
-
-    try:
-        defocus = float(result["defocus_nm"])
-        astig = float(result["astigmatism_nm"])
-        if (
-            math.isfinite(defocus)
-            and math.isfinite(astig)
-            and astig > ASTIG_RATIO_WARN * abs(defocus)
-        ):
-            reasons.append(
-                "Astigmatism is comparable to the defocus, a regime where "
-                "the fit failed during validation."
-            )
-    except (KeyError, TypeError, ValueError):
-        pass
 
     return score, reasons
 
@@ -148,9 +133,8 @@ def render_ai_science():
         "by screening."
     )
 
-    st.warning(
-        "Validation used simulated images, not experimental data."
-    )
+    st.caption(summary.get("threshold_selection", "Provisional screening threshold."))
+    st.warning("Validation used simulated images, not experimental data.")
 
     mode = st.selectbox(
         "Analysis type",
@@ -219,7 +203,14 @@ def render_ai_science():
                 st.warning(f"{reason} Manual review required.")
         else:
             screening = {"status": "passed", "reasons": []}
-            st.success("Passes initial screening.")
+            st.success("Passes initial screening; this is not independently validated.")
+        try:
+            d,a=float(result["defocus_nm"]),float(result["astigmatism_nm"])
+            if math.isfinite(d) and math.isfinite(a) and a > ASTIG_RATIO_WARN*abs(d):
+                st.caption("Caution: comparable astigmatism and defocus. This ratio alone does not establish fit failure.")
+                screening["cautions"]=["Astigmatism comparable to defocus; inspect the fit."]
+        except (KeyError,TypeError,ValueError):
+            pass
 
     st.subheader("Claude Scientific Interpretation")
 
@@ -314,6 +305,7 @@ def render_ai_science():
 
         else:
             st.session_state["last_ai_call"] = now
+            st.session_state["ai_calls"] = st.session_state.get("ai_calls", 0) + 1
 
             try:
                 import anthropic
@@ -355,11 +347,6 @@ def render_ai_science():
                 if not report:
                     st.warning("The model returned no text.")
                 else:
-                    # Only successful requests count against the session limit.
-                    st.session_state["ai_calls"] = (
-                        st.session_state.get("ai_calls", 0) + 1
-                    )
-
                     generated = datetime.now(timezone.utc).strftime(
                         "%Y-%m-%d %H:%M UTC"
                     )

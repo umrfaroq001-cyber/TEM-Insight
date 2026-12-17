@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from ctf_analysis import correct_ctf
+from ctf_analysis import correct_ctf, MODEL, FIT_SCORE_MIN
+from tem_metrics import paired_validation
 from visual_diagnostics import (
     render_shared_input,
     render_visual_diagnostics,
@@ -21,7 +22,6 @@ CAL_DEFOCUS_RANGE = None
 # Provisional screening thresholds. They rest on one failed validation group
 # and should be re-derived from the calibration set.
 ASTIG_RATIO_WARN = 0.75
-FIT_SCORE_MIN = 0.4
 
 
 @st.cache_data
@@ -120,13 +120,23 @@ elif page == "CTF Correction":
                 "Estimated orientation (degrees)", value=45.0
             )
 
+            score_in = st.number_input("Original TEM-view fit score (optional)", 
+                min_value=0.0, max_value=1.0, value=None, step=0.01,
+                help="Use only the original estimator's score, not a new exploratory fit.")
+            legacy_clip = st.checkbox("Apply historical hackathon clipping", value=False,
+                help="For submission reproduction only; general measurements remain unclipped.")
             submitted = st.form_submit_button("Correct parameters")
 
         if submitted:
-            st.session_state["ctf_manual_result"] = json_safe(
-                correct_ctf(defocus_in, ast_in, angle_in)
-            )
-            st.session_state["ctf_manual_input"] = (defocus_in, ast_in)
+            try:
+                st.session_state["ctf_manual_result"] = json_safe(
+                    correct_ctf(defocus_in, ast_in, angle_in,
+                                clip=legacy_clip, fit_score=score_in)
+                )
+                st.session_state["ctf_manual_input"] = (defocus_in, ast_in)
+            except ValueError as exc:
+                st.session_state.pop("ctf_manual_result", None)
+                st.error(str(exc))
 
         if "ctf_manual_result" in st.session_state:
             result = st.session_state["ctf_manual_result"]
@@ -141,12 +151,15 @@ elif page == "CTF Correction":
                         "validated here."
                     )
 
+            if result.get("defocus_clipped") or result.get("astigmatism_clipped"):
+                st.warning("Historical challenge clipping was applied. Unclipped values remain in the technical output.")
+            if result.get("requires_review", True):
+                for reason in result.get("review_reasons", ["Recalculate the original fit and supply its score."]):
+                    st.warning(reason)
+            else:
+                st.success("Passes provisional screening; not independently validated.")
             if used_ast > ASTIG_RATIO_WARN * abs(used_defocus):
-                st.warning(
-                    "Astigmatism is comparable to the defocus. The original fit "
-                    "failed in this regime during validation, so treat this "
-                    "result as unreliable."
-                )
+                st.caption("Caution: astigmatism is comparable to defocus. This ratio alone is not a failure detector.")
 
             c1, c2, c3 = st.columns(3)
             c1.metric("Corrected defocus", f"{float(result['defocus_nm']):.1f} nm")
@@ -159,8 +172,8 @@ elif page == "CTF Correction":
                 "ctf_correction.csv",
                 "text/csv"
             )
-            with st.expander("Technical output"):
-                st.json(result, expanded=False)
+            st.caption("Technical output")
+            st.json(result, expanded=False)
 
         st.caption("Only use this correction with supplied parameters from the original calibrated estimator. It is not a correction for the exploratory CTF fit above.")
 
@@ -188,55 +201,32 @@ elif page == "Validation":
 
     val = load_csv("independent_validation.csv")
 
-    # ---- Group-level view: one group = one independent test case ----
-    groups = val.groupby("group").agg(
-        true_defocus_nm=("true_defocus_nm", "first"),
-        true_astigmatism_nm=("true_astigmatism_nm", "first"),
-        fit_score=("score", "mean"),
-        baseline_AE=("defocus_AE", "mean"),
-        corrected_AE=("corrected_AE", "mean"),
-        baseline_score=("benchmark_score", "mean"),
-        corrected_score=("corrected_score", "mean"),
-    )
-    groups["flag"] = np.where(
-        groups["fit_score"] < FIT_SCORE_MIN, "fit failure", ""
-    )
-
-    n_groups = len(groups)
-    n_improved = int((groups["corrected_AE"] < groups["baseline_AE"]).sum())
-    failed = groups.index[groups["flag"] != ""].tolist()
-    median_before = groups["baseline_AE"].median()
-    median_after = groups["corrected_AE"].median()
-    ci_lo, ci_hi = bootstrap_ci(
-        (groups["baseline_AE"] - groups["corrected_AE"]).values
-    )
-
-    g1, g2, g3, g4 = st.columns(4)
+    # Same paired, group-aware calculation used in every analysis view.
+    try:
+        stats, groups, val = paired_validation(val, FIT_SCORE_MIN)
+    except ValueError as exc:
+        st.error(str(exc))
+        st.stop()
+    n_groups = stats["independent_groups"]
+    n_improved = stats["groups_improved"]
+    ci_lo, ci_hi = stats["group_bootstrap_ci95_nm"]
+    g1,g2,g3,g4=st.columns(4)
     g1.metric("Independent groups", n_groups)
-    g2.metric(
-        "Median group error (nm)",
-        f"{median_after:.2f}",
-        f"{median_after - median_before:+.2f}",
-        delta_color="inverse"
-    )
-    g3.metric("Groups improved", f"{n_improved} / {n_groups}")
-    g4.metric("Fit failures", len(failed))
-
-    st.caption(
-        f"Mean error reduction: {ci_lo:.2f} to {ci_hi:.2f} nm "
-        "(95% bootstrap interval over groups). Each group contributes "
-        "four dose rows with nearly identical estimates, so the number "
-        "of independent tests is the number of groups."
-    )
-
-    if failed:
-        st.warning(
-            f"Group(s) {failed} have a low fit score and large errors. "
-            "The bias correction does not repair failed fits, and these "
-            "groups dominate the mean error below."
-        )
-
+    g2.metric("Group-mean MAE (nm)", f'{stats["corrected_group_mean_AE_nm"]:.3f}')
+    g3.metric("Groups improved", f"{n_improved}/{n_groups}")
+    g4.metric("Groups flagged", stats["groups_flagged"])
+    st.caption(f"Mean paired group improvement: {stats['group_mean_improvement_nm']:.3f} nm; exploratory 95% bootstrap interval [{ci_lo:.3f}, {ci_hi:.3f}] nm.")
+    st.warning(stats["screening_scope"])
     st.dataframe(groups.round(3))
+    c1,c2,c3,c4=st.columns(4)
+    c1.metric("Accepted images", stats["accepted_images"])
+    c2.metric("Coverage", f'{stats["coverage_percent"]:.1f}%')
+    accepted=stats["accepted_mae_nm"]
+    c3.metric("Conditional accepted MAE", f"{accepted:.3f} nm" if accepted is not None else "Unavailable")
+    c4.metric("Missed large-error rows", stats["false_negatives"])
+    st.caption("Coverage and accepted-image error summarize this same simulation set. They are not experimental accuracy guarantees.")
+    if stats["excluded_unpaired_rows"]:
+        st.warning(f'{stats["excluded_unpaired_rows"]} rows lacked valid paired errors and were excluded.')
 
     # ---- Image-level summary (original view) ----
     st.subheader("Image-level summary")
@@ -244,11 +234,13 @@ elif page == "Validation":
     baseline_mae = val["defocus_AE"].mean()
     corrected_mae = val["corrected_AE"].mean()
 
-    baseline_score = val["benchmark_score"].mean()
-    corrected_score = val["corrected_score"].mean()
+    score_pairs = val[["benchmark_score","corrected_score"]].apply(pd.to_numeric, errors="coerce")
+    score_pairs = score_pairs.loc[np.isfinite(score_pairs).all(axis=1)]
+    baseline_score = score_pairs["benchmark_score"].mean()
+    corrected_score = score_pairs["corrected_score"].mean()
 
     reduction = 100 * (
-        1 - corrected_mae / baseline_mae
+        1 - corrected_mae / baseline_mae if baseline_mae > 0 else 0.0
     )
 
     improvement = corrected_score - baseline_score
@@ -304,7 +296,7 @@ elif page == "Validation":
         0, max(baseline_mae, corrected_mae) * 1.2
     )
 
-    axes[1].set_ylim(0, 110)
+    axes[1].set_ylim(0, max(1.0, 1.15 * max(baseline_score, corrected_score)) if len(score_pairs) else 1.0)
 
     plt.tight_layout()
 
@@ -362,9 +354,7 @@ elif page == "Methodology":
         r"f_{corrected}=f_{estimated}-\hat{b}"
     )
 
-    st.latex(
-        r"\hat{b}=-0.97\,nm"
-    )
+    st.latex(r"\hat{b}=" + f'{MODEL["defocus_bias_nm"]:.2f}' + r"\,nm")
 
     st.write(
         "The correction was estimated using 64 calibration "

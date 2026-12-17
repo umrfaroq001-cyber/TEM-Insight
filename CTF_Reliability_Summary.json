@@ -9,5 +9,8 @@
   "large_errors_detected": 4,
   "total_large_errors": 4,
   "fit_score_threshold": 0.4,
-  "defocus_tolerance_nm": 5
+  "defocus_tolerance_nm": 5,
+  "accepted_groups": 7,
+  "flagged_groups": 1,
+  "threshold_selection": "Provisional threshold; independent selection has not been established. Evaluated on only eight simulated groups with all four flagged images in one group. Accepted-case MAE is conditional on screening, not independently validated reliability."
 }
