@@ -28,7 +28,7 @@ st.caption(
 
 page = st.sidebar.radio(
     "Navigation",
-    ['Home', 'CTF Correction', 'Diffraction Analysis', 'Batch Predictions', 'Validation', 'Methodology', 'AI Scientific Assistant']
+    ['Home', 'CTF Correction', 'Diffraction Analysis', 'Batch Predictions', 'Validation', 'Methodology', 'AI Scientific Assistant', 'Advanced Lattice Analysis', 'AI Visual Diagnostics']
 )
 
 if page == "Home":
@@ -451,6 +451,14 @@ elif page == "Validation":
 elif page == "AI Scientific Assistant":
     from ai_science import render_ai_science
     render_ai_science()
+
+elif page == "Advanced Lattice Analysis":
+    from advanced_lattice_ui import render_advanced_lattice
+    render_advanced_lattice()
+
+elif page == "AI Visual Diagnostics":
+    from visual_diagnostics import render_visual_diagnostics
+    render_visual_diagnostics()
 
 elif page == "Methodology":
 
