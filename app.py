@@ -28,14 +28,7 @@ st.caption(
 
 page = st.sidebar.radio(
     "Navigation",
-    [
-        "Home",
-        "CTF Correction",
-        "Diffraction Analysis",
-        "Batch Predictions",
-        "Validation",
-        "Methodology"
-    ]
+    ['Home', 'CTF Correction', 'Diffraction Analysis', 'Batch Predictions', 'Validation', 'Methodology', 'AI Scientific Assistant']
 )
 
 if page == "Home":
@@ -454,6 +447,10 @@ elif page == "Validation":
         "text/csv"
     )
 
+
+elif page == "AI Scientific Assistant":
+    from ai_science import render_ai_science
+    render_ai_science()
 
 elif page == "Methodology":
 

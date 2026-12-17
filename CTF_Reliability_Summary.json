@@ -1,0 +1,13 @@
+{
+  "total_images": 32,
+  "independent_groups": 8,
+  "accepted_images": 28,
+  "flagged_images": 4,
+  "coverage_percent": 87.5,
+  "accepted_mae_nm": 0.2964657318962523,
+  "overall_mae_nm": 1.8966475531751128,
+  "large_errors_detected": 4,
+  "total_large_errors": 4,
+  "fit_score_threshold": 0.4,
+  "defocus_tolerance_nm": 5
+}
