@@ -241,8 +241,8 @@ elif page == "AI Scientific Assistant":
     render_ai_science()
 
 elif page == "Advanced Lattice Analysis":
-    from advanced_lattice_ui import render_advanced_lattice
-    render_advanced_lattice()
+    from visual_diagnostics import render_visual_diagnostics
+    render_visual_diagnostics(preferred_mode="lattice")
 
 elif page == "AI Visual Diagnostics":
     from visual_diagnostics import render_visual_diagnostics
