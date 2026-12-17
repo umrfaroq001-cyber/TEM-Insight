@@ -12,6 +12,7 @@ from diffraction import (
 )
 
 from ctf_analysis import correct_ctf
+from visual_diagnostics import render_shared_input, render_visual_diagnostics
 
 st.set_page_config(
     page_title="TEM-Insight",
@@ -50,6 +51,10 @@ elif section == "Validation & Methodology":
 else:
     page = "AI Scientific Assistant"
 
+# Render the upload widget on every page so Streamlit never discards it
+# merely because the user switches tools.
+shared_input = render_shared_input()
+
 if page == "Home":
 
     st.header("Automated Electron Microscopy Analysis")
@@ -71,52 +76,50 @@ if page == "Home":
     )
 
 elif page == "CTF Correction":
-
-    st.header("Defocus and Astigmatism Correction")
-
-    df = st.number_input(
-        "Estimated defocus (nm)", value=-80.0
-    )
-
-    ast = st.number_input(
-        "Estimated astigmatism (nm)", value=20.0
-    )
-
-    angle = st.number_input(
-        "Estimated orientation (degrees)", value=45.0
-    )
-
-    if st.button("Correct parameters"):
-
-        result = correct_ctf(df, ast, angle)
-
-        from visual_diagnostics import json_safe
-
-        result = json_safe(result)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Corrected defocus", f"{float(result['defocus_nm']):.2f} nm")
-        c2.metric("Astigmatism", f"{float(result['astigmatism_nm']):.2f} nm")
-        c3.metric("Astigmatism axis", f"{float(result['astigmatism_deg']):.1f}°")
-        st.caption("Correction from supplied fit parameters; not an independent image fit.")
-        st.download_button(
-            "Download corrected parameters",
-            pd.DataFrame([result]).to_csv(index=False),
-            "ctf_correction.csv",
-            "text/csv"
+    if shared_input is not None:
+        render_visual_diagnostics(preferred_mode="ctf",shared_input=shared_input)
+    else:
+        st.header("Defocus and Astigmatism Correction")
+        st.caption("Upload once in the sidebar for automatic TEM diagnostics, or supply existing fit values below.")
+    with st.expander("Manual correction for existing TEM-view fit parameters",expanded=shared_input is None):
+        st.caption("Supply parameters from your original calibrated CTF estimator, not exploratory estimates.")
+        df = st.number_input(
+            "Estimated defocus (nm)", value=-80.0
         )
-        with st.expander("Technical output"):
-            st.json(result, expanded=False)
 
-    st.caption(
-        "Uses existing CTF estimates. "
-        "Live TEM-image fitting is not yet enabled."
-    )
+        ast = st.number_input(
+            "Estimated astigmatism (nm)", value=20.0
+        )
 
+        angle = st.number_input(
+            "Estimated orientation (degrees)", value=45.0
+        )
 
+        if st.button("Correct parameters"):
+
+            result = correct_ctf(df, ast, angle)
+
+            from visual_diagnostics import json_safe
+
+            result = json_safe(result)
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Corrected defocus", f"{float(result['defocus_nm']):.2f} nm")
+            c2.metric("Astigmatism", f"{float(result['astigmatism_nm']):.2f} nm")
+            c3.metric("Astigmatism axis", f"{float(result['astigmatism_deg']):.1f}°")
+            st.caption("Correction from supplied fit parameters; not an independent image fit.")
+            st.download_button(
+                "Download corrected parameters",
+                pd.DataFrame([result]).to_csv(index=False),
+                "ctf_correction.csv",
+                "text/csv"
+            )
+            with st.expander("Technical output"):
+                st.json(result, expanded=False)
+
+        st.caption("Only use this correction with supplied parameters from the original calibrated estimator. It is not a correction for the exploratory CTF fit above.")
 
 elif page == "Diffraction Analysis":
-    from visual_diagnostics import render_visual_diagnostics
-    render_visual_diagnostics(preferred_mode="diffraction")
+    render_visual_diagnostics(preferred_mode="diffraction",shared_input=shared_input)
 
 elif page == "Batch Predictions":
 
@@ -237,16 +240,17 @@ elif page == "Validation":
 
 
 elif page == "AI Scientific Assistant":
-    from ai_science import render_ai_science
-    render_ai_science()
+    if shared_input is not None:
+        render_visual_diagnostics(preferred_mode="ai",shared_input=shared_input)
+    else:
+        from ai_science import render_ai_science
+        render_ai_science()
 
 elif page == "Advanced Lattice Analysis":
-    from visual_diagnostics import render_visual_diagnostics
-    render_visual_diagnostics(preferred_mode="lattice")
+    render_visual_diagnostics(preferred_mode="lattice",shared_input=shared_input)
 
 elif page == "AI Visual Diagnostics":
-    from visual_diagnostics import render_visual_diagnostics
-    render_visual_diagnostics()
+    render_visual_diagnostics(shared_input=shared_input)
 
 elif page == "Methodology":
 

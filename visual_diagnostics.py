@@ -1141,77 +1141,130 @@ def readable_report(out):
             "This report is advisory; physical fit and material identity require independent confirmation."]
     return "\n".join(lines)
 
-def render_visual_diagnostics(preferred_mode=None):
+def _clear_shared_results(st):
+    """Discard prior shared-file results when the selected file changes or is removed."""
+    for key in list(st.session_state.keys()):
+        if (key.endswith("_analysis_v3") or key.endswith("_analysis_v4")
+                or key in ("teminsight_shared_parsed", "unified_ai_reports")):
+            del st.session_state[key]
+
+
+def render_shared_input():
+    """One persistent upload control, rendered on every page of the same session."""
+    import streamlit as st
+    st.sidebar.markdown("### Shared input")
+    uploaded=st.sidebar.file_uploader("Upload once for all analysis tools",
+        type=["npz","png","jpg","jpeg","tif","tiff"],key="teminsight_global_upload_v1",
+        help="Maximum analysis size 16 MB; NPZ can contain a TEM image, diffraction pattern or both.")
+    if uploaded is not None:
+        st.session_state["teminsight_demo_active"]=False
+        if uploaded.size>MAX_FILE:
+            _clear_shared_results(st);st.session_state.pop("teminsight_active_input",None)
+            st.sidebar.error("File exceeds the 16 MB analysis limit.");return None
+        raw=uploaded.getvalue();filename=uploaded.name;is_demo=False
+    else:
+        if st.sidebar.button("Try built-in demo",key="teminsight_global_demo"):
+            st.session_state["teminsight_demo_active"]=True
+        if st.session_state.get("teminsight_demo_active",False):
+            if st.sidebar.button("Clear demo",key="teminsight_global_clear_demo"):
+                st.session_state["teminsight_demo_active"]=False
+        if not st.session_state.get("teminsight_demo_active",False):
+            if st.session_state.get("teminsight_active_input") is not None:
+                _clear_shared_results(st);st.session_state.pop("teminsight_active_input",None)
+            st.sidebar.caption("Upload a file or run the demo. Data is retained only in this active session.")
+            return None
+        raw=demo_bytes();filename="synthetic_demo.npz";is_demo=True
+    fingerprint=hashlib.sha256(raw).hexdigest()
+    kind="tem"
+    if Path(filename).suffix.lower()!=".npz":
+        kind=st.sidebar.radio("Raster image type",["tem","diffraction"],
+             format_func=lambda x:"TEM image" if x=="tem" else "Diffraction pattern",
+             key="teminsight_shared_raster_"+fingerprint[:20])
+    active_id=hashlib.sha256((fingerprint+kind+Path(filename).suffix.lower()).encode()).hexdigest()
+    old_id=st.session_state.get("teminsight_active_input")
+    if old_id!=active_id:
+        _clear_shared_results(st)
+        st.session_state["teminsight_active_input"]=active_id
+    parsed=st.session_state.get("teminsight_shared_parsed")
+    if not parsed or parsed["active_id"]!=active_id:
+        try:
+            arrays,metadata,known,notes=load_unified(raw,filename,kind)
+        except (ValueError,KeyError,OSError,EOFError,zipfile.BadZipFile,Image.DecompressionBombError):
+            st.sidebar.error("Could not read this file safely. Choose a valid, supported image or NPZ.");return None
+        parsed={"active_id":active_id,"arrays":arrays,"metadata":metadata,"known":known,"notes":notes}
+        st.session_state["teminsight_shared_parsed"]=parsed
+    arrays=parsed["arrays"];metadata=dict(parsed["metadata"]);known=parsed["known"];notes=list(parsed["notes"])
+    st.sidebar.success("Shared file ready")
+    st.sidebar.caption(("Built-in synthetic example" if is_demo else filename)+" · "+f"{len(raw)/1024:.1f} KB")
+    st.sidebar.caption(" + ".join("TEM" if t=="tem" else "Diffraction" for t in arrays))
+    if not known:
+        required=[]
+        if "tem" in arrays:
+            required += [("pixel_A","TEM pixel size (Å/pixel)",.05,100., "%.6f"),("kV","Voltage (kV)",20.,1000., "%.2f"),("Cs_mm","Cs (mm)",-10.,10., "%.4f")]
+        if "diffraction" in arrays:
+            required += [("k_per_px_invA","Reciprocal calibration (Å⁻¹/pixel)",.00001,.5,"%.8f")]
+        missing=[row for row in required if row[0] not in metadata]
+        if missing:
+            with st.sidebar.expander("Missing calibration (optional)"):
+                st.caption("Enter only measured values. Inputs below apply to all analysis views for this file.")
+                if st.checkbox("I have measured calibration metadata",key="teminsight_shared_cal_confirm_"+active_id[:20]):
+                    for key,label,low,high,fmt in missing:
+                        value=st.number_input(label,min_value=low,max_value=high,value=None,format=fmt,key="teminsight_shared_"+key+"_"+active_id[:20])
+                        if value is not None:
+                            metadata[key]=float(value)
+                if all(row[0] in metadata for row in missing):
+                    st.caption("Calibration supplied for this session; not independently verified.")
+    if is_demo: notes.append("Generated synthetic demo; not challenge data or independent validation evidence.")
+    st.sidebar.caption("Switch tools without re-uploading. Remove the selected upload using ×.")
+    return {"raw":raw,"filename":filename,"is_demo":is_demo,"kind":kind,"arrays":arrays,
+            "metadata":metadata,"known":known,"notes":notes,"active_id":active_id}
+
+
+def render_visual_diagnostics(preferred_mode=None, shared_input=None):
     import streamlit as st
     _style_dashboard(st)
     lattice_mode=preferred_mode=="lattice"
     diffraction_only=preferred_mode in ("diffraction","lattice")
-    st.title("Advanced Lattice Analysis" if lattice_mode else ("Diffraction Analysis" if diffraction_only else "Automatic Analysis"))
-    st.caption("Upload a calibrated pattern. Compare candidate lattice parameters automatically; confirming material identity is optional." if lattice_mode else
-               ("Upload a pattern to inspect peak coverage and lattice estimates." if diffraction_only else
-               "Upload one file for TEM and diffraction analysis, calibration, diagnostics and reports."))
-    namespace="lattice_ui" if lattice_mode else ("diff_ui" if diffraction_only else "auto_ui")
-    with st.container(border=True):
-        st.markdown("#### Your input")
-        uploaded=st.file_uploader("Drop a diffraction pattern" if diffraction_only else "Drop a TEM image or diffraction pattern",
-            type=["npz","png","jpg","jpeg","tif","tiff"],key=namespace+"_upload",
-            help="Up to 16 MB, 16–1024 pixels per side. NPZ may contain image, pattern or both.")
-        st.caption("NPZ · PNG · JPEG · TIFF | 16 MB analysis limit")
-        d1,d2=st.columns([1,2])
-        if d1.button("Try built-in demo",key=namespace+"_demo",disabled=uploaded is not None):
-            st.session_state[namespace+"_demo_active"]=True
-        if st.session_state.get(namespace+"_demo_active") and uploaded is None:
-            if d2.button("Clear demo",key=namespace+"_clear"):
-                st.session_state[namespace+"_demo_active"]=False
-    is_demo=uploaded is None and st.session_state.get(namespace+"_demo_active",False)
-    if uploaded is None and not is_demo:
-        st.info("Upload a file or try the built-in synthetic example. Exact challenge files are automatically calibrated; new files need valid metadata for physical measurements.")
-        st.markdown("#### What you'll get")
-        c1,c2,c3=st.columns(3)
-        with c1:st.markdown("**Image diagnostics**\n\nFourier spectra and visual peak inspection.")
-        with c2:st.markdown("**Measurement screening**\n\nPhase, lattice or exploratory optics estimates.")
-        with c3:st.markdown("**Scientific exports**\n\nReadable report, CSV and full technical results.")
+    ctf_only=preferred_mode=="ctf"
+    ai_mode=preferred_mode=="ai"
+    title=("Advanced Lattice Analysis" if lattice_mode else "Diffraction Analysis" if diffraction_only
+           else "TEM & CTF Diagnostics" if ctf_only else "Scientific Assistant · Current file" if ai_mode
+           else "Automatic Analysis")
+    st.title(title)
+    st.caption("Analysis uses the shared input selected in the sidebar. Change the file there to update every tool.")
+    namespace=("lattice_ui" if lattice_mode else "diff_ui" if diffraction_only else
+               "ctf_ui" if ctf_only else "ai_ui" if ai_mode else "auto_ui")
+    if not shared_input:
+        st.info("Upload a file once in the sidebar, or click Try built-in demo.")
+        if not ai_mode and not ctf_only:
+            st.markdown("#### What you'll get")
+            c1,c2,c3=st.columns(3)
+            with c1:st.markdown("**Image diagnostics**\n\nFourier spectra and visual peak inspection.")
+            with c2:st.markdown("**Measurement screening**\n\nPhase, lattice or exploratory optics estimates.")
+            with c3:st.markdown("**Scientific exports**\n\nReadable report, CSV and full technical results.")
         return
-    if uploaded is not None:
-        st.session_state[namespace+"_demo_active"]=False
-        if uploaded.size>MAX_FILE:st.error("File exceeds the 16 MB analysis limit.");return
-        raw=uploaded.getvalue();filename=uploaded.name
-    else:
-        raw=demo_bytes();filename="synthetic_demo.npz"
-    suffix=Path(filename).suffix.lower();kind="diffraction" if diffraction_only else "tem"
-    if suffix!=".npz" and not diffraction_only:
-        kind=st.radio("Image type",["tem","diffraction"],horizontal=True,key=namespace+"_raster",
-                      format_func=lambda x:"TEM image" if x=="tem" else "Diffraction pattern")
-    try:
-        arrays,metadata,known,notes=load_unified(raw,filename,kind)
-    except (ValueError,KeyError,OSError,EOFError,zipfile.BadZipFile,Image.DecompressionBombError):
-        st.error("Could not read this file. Use a finite numeric NPZ image/pattern or a supported single-frame image.");return
+    raw=shared_input["raw"];filename=shared_input["filename"];kind=shared_input["kind"]
+    is_demo=shared_input["is_demo"];arrays=dict(shared_input["arrays"])
+    metadata=dict(shared_input["metadata"]);known=shared_input["known"];notes=list(shared_input["notes"])
+    with st.container(border=True):
+        st.caption("Shared input")
+        st.markdown("**"+("Built-in synthetic example" if is_demo else "Selected file")+"**")
+        if not is_demo:st.caption(filename)
+        st.caption(f"{len(raw)/1024:.1f} KB · available throughout this browser session")
     if diffraction_only:
         if "diffraction" not in arrays:
-            st.info("This input is a TEM image, not a diffraction pattern. Open Automatic Analysis to inspect it.");return
+            st.info("This shared file contains a TEM image, not a diffraction pattern. Automatic Analysis can inspect it.");return
         arrays={"diffraction":arrays["diffraction"]}
-        # Hide TEM-only optics metadata when this view analyzes just diffraction.
         metadata={k:v for k,v in metadata.items() if k not in
                   ("pixel_A","Cs_mm","defocus_nm","astigmatism_nm","astigmatism_deg","score")}
         notes.append("Diffraction tool: only the pattern array is analyzed. For both arrays, use Automatic Analysis.")
-    if is_demo:notes.append("Generated synthetic demo; not challenge data or an independent validation case.")
-    if not known:
-        need_tem=("tem" in arrays and not all(k in metadata for k in ("pixel_A","kV","Cs_mm")))
-        need_diff=("diffraction" in arrays and "k_per_px_invA" not in metadata)
-        if need_tem or need_diff:
-            with st.expander("Provide missing calibration (optional)"):
-                st.caption("Image preview works without calibration. Use physical values only when measured or supplied by your instrument.")
-                if st.checkbox("I have measured calibration metadata",key=namespace+"_confirm_metadata"):
-                    if "tem" in arrays:
-                        for key,label,low,high in [("pixel_A","Pixel size (Å/pixel)",.05,100.),("kV","Voltage (kV)",20.,1000.),("Cs_mm","Cs (mm)",-10.,10.)]:
-                            if key not in metadata:
-                                val=st.number_input(label,min_value=low,max_value=high,value=None,key=namespace+"_"+key)
-                                if val is not None:metadata[key]=float(val)
-                    if need_diff:
-                        val=st.number_input("Reciprocal calibration (Å⁻¹/pixel)",min_value=.00001,max_value=.5,value=None,format="%.6f",key=namespace+"_cal")
-                        if val is not None:metadata["k_per_px_invA"]=float(val)
+    elif ctf_only:
+        if "tem" not in arrays:
+            st.info("This shared file contains a diffraction pattern rather than a TEM image. No CTF image fit is possible.");return
+        arrays={"tem":arrays["tem"]}
+        metadata={k:v for k,v in metadata.items() if k not in ("k_per_px_invA","calibration_invA_per_px","camera_length_mm")}
     signature=hashlib.sha256(raw+json.dumps([preferred_mode,kind,metadata],sort_keys=True).encode()).hexdigest()
-    cache=st.session_state.get(namespace+"_analysis_v3")
+    cache=st.session_state.get(namespace+"_analysis_v4")
     if not cache or cache["signature"]!=signature:
         with st.spinner("Analyzing file…"):
             try:
@@ -1219,7 +1272,7 @@ def render_visual_diagnostics(preferred_mode=None):
                 if is_demo:out["input_origin"]="Generated synthetic demo; not validation evidence"
             except Exception as exc:
                 st.error(f"Analysis failed ({type(exc).__name__}). No results were inferred.");return
-        st.session_state[namespace+"_analysis_v3"]={"signature":signature,"out":out,"visuals":visuals}
+        st.session_state[namespace+"_analysis_v4"]={"signature":signature,"out":out,"visuals":visuals}
     else:out,visuals=cache["out"],cache["visuals"]
     # A fresh dictionary prevents a confirmation for one rerun from contaminating
     # the cached unconfirmed analysis or a different input.
@@ -1255,13 +1308,19 @@ def render_visual_diagnostics(preferred_mode=None):
     if "Candidate comparison" in tabs:
         with tabs["Candidate comparison"]:_render_lattice_candidates(st,out)
     with tabs["Validation"]:_render_evidence(st,out)
-    # Optional AI review remains protected. Free processing never calls an external API.
+    # Paid API review is restricted to its dedicated page so switching between
+    # scientific tools cannot trigger extra billed requests.
+    if not ai_mode:
+        st.caption("For optional Claude interpretation of the same file, select AI Scientific Assistant.")
+        return
     try:
         key=str(st.secrets.get("ANTHROPIC_API_KEY","")); code=str(st.secrets.get("AI_ACCESS_CODE",""))
     except Exception:
         key,code="",""
-    if not key or not code:return
-    with st.expander("Optional Claude scientific interpretation"):
+    if not key or not code:
+        st.info("Claude review is not configured. Numerical reports remain available.")
+        return
+    with st.expander("Claude scientific interpretation",expanded=True):
         st.caption("Unlocking sends rendered images and numerical results to Claude. Upload only data you are authorized to share.")
         entered=st.text_input("Reviewer access code",type="password",key="unified_ai_code")
         auth=hmac.compare_digest(entered.encode(),code.encode())
@@ -1269,6 +1328,9 @@ def render_visual_diagnostics(preferred_mode=None):
         reports=st.session_state.setdefault("unified_ai_reports",{})
         ai_signature=hashlib.sha256((signature+json.dumps(out.get("user_confirmed_phase_fit"),sort_keys=True)).encode()).hexdigest()
         if ai_signature not in reports:
+            if not st.button("Generate scientific interpretation",key="teminsight_shared_ai_generate"):
+                st.caption("The API is called only when you request the review.")
+                return
             if st.session_state.get("ai_calls",0)>=MAX_ALL_AI_CALLS or st.session_state.get("unified_ai_calls",0)>=MAX_VISUAL_CALLS:
                 st.warning("Session AI limit reached.");return
             st.session_state["ai_calls"]=st.session_state.get("ai_calls",0)+1
