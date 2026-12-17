@@ -19,17 +19,36 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("🔬 TEM-Insight")
+st.sidebar.title("🔬 TEM-Insight")
 
-st.caption(
+st.sidebar.caption(
     "Dose-Adaptive and Bias-Corrected "
     "Physics-Informed TEM Analysis"
 )
 
-page = st.sidebar.radio(
+section = st.sidebar.radio(
     "Navigation",
-    ['Home', 'CTF Correction', 'Diffraction Analysis', 'Batch Predictions', 'Validation', 'Methodology', 'AI Scientific Assistant', 'Advanced Lattice Analysis', 'AI Visual Diagnostics']
+    ["Automatic Analysis", "Advanced Tools", "Validation & Methodology", "AI Scientific Assistant"],
+    index=0,
+    key="teminsight_section_v2"
 )
+if section == "Automatic Analysis":
+    page = "AI Visual Diagnostics"
+elif section == "Advanced Tools":
+    page = st.sidebar.radio(
+        "Analysis tools",
+        ["CTF Correction", "Diffraction Analysis", "Advanced Lattice Analysis", "Batch Predictions"],
+        key="teminsight_tools_v2"
+    )
+elif section == "Validation & Methodology":
+    page = st.sidebar.radio(
+        "Research evidence",
+        ["Validation", "Methodology", "Home"],
+        format_func=lambda item: "Project Overview" if item == "Home" else item,
+        key="teminsight_evidence_v2"
+    )
+else:
+    page = "AI Scientific Assistant"
 
 if page == "Home":
 
