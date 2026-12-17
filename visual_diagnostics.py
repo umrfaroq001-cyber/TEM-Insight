@@ -702,109 +702,410 @@ def export_analysis_csv(out):
     return buf.getvalue()
 
 
-def render_visual_diagnostics():
+# Presentation layer: numerical analysis functions above remain unchanged.
+PHASE_NAMES = {"si": "Silicon (Si)", "au": "Gold (Au)", "sto": "Strontium titanate (SrTiO₃)"}
+PHASE_SHORT = {"si": "Silicon", "au": "Gold", "sto": "SrTiO₃"}
+
+def _num(value, digits=3, suffix=""):
+    try:
+        n = float(value)
+        return f"{n:.{digits}f}{suffix}" if math.isfinite(n) else "Unavailable"
+    except (ValueError, TypeError):
+        return "Unavailable"
+
+def _phase(value, short=False):
+    names = PHASE_SHORT if short else PHASE_NAMES
+    return names.get(str(value).lower(), str(value) if value else "Unresolved")
+
+def _rows(values):
+    return [{"Measurement": k, "Result": str(v)} for k, v in values]
+
+def _review_diff(out):
+    return bool(out.get("diffraction",{}).get("requires_review",True) or
+                out.get("advanced_lattice",{}).get("requires_review",True))
+
+def _chart(figsize=(7,3.1)):
+    fig, ax = plt.subplots(figsize=figsize, facecolor="#111C28")
+    ax.set_facecolor("#111C28")
+    ax.tick_params(colors="#B5C4D3", labelsize=9)
+    ax.xaxis.label.set_color("#D8E4ED");ax.yaxis.label.set_color("#D8E4ED")
+    for spine in ax.spines.values():spine.set_color("#334657")
+    return fig, ax
+
+def _show_chart(st,fig):
+    try:
+        fig.tight_layout(pad=1.3)
+        st.pyplot(fig, use_container_width=True)
+    finally:plt.close(fig)
+
+def demo_bytes():
+    """Self-contained illustrative data. Not challenge data or a validation benchmark."""
+    rng=np.random.default_rng(408)
+    n=224; px=.892857; kv=200.; cs=1.2
+    xx,yy=np.meshgrid(np.fft.fftfreq(n,px),np.fft.fftfreq(n,px))
+    q2=xx**2+yy**2; ang=np.arctan2(yy,xx)
+    ev=kv*1000; lam=12.2639/np.sqrt(ev*(1+.97845e-6*ev))
+    df=-80+8*np.cos(2*(ang-np.deg2rad(35)))
+    ctf=np.sin(np.pi*lam*df*10*q2+.5*np.pi*cs*1e7*lam**3*q2**2)
+    tem=np.fft.ifft2(np.fft.fft2(rng.normal(size=(n,n)))*ctf).real
+    intensity=200*np.clip(1+.13*tem/(tem.std()+1e-12),.01,None)
+    tem=rng.poisson(intensity).astype(np.float32)
+    m=256; center=(m-1)/2; cal=.008; lattice=5.431
+    Y,X=np.indices((m,m)); pat=np.full((m,m),25.)
+    pat+=1600*np.exp(-((X-center)**2+(Y-center)**2)/18)
+    for h,k in [(2,2),(2,-2),(-2,2),(-2,-2),(4,0),(-4,0),(0,4),(0,-4),
+                (4,4),(4,-4),(-4,4),(-4,-4)]:
+        x=center+h/lattice/cal;y=center+k/lattice/cal
+        amplitude=420 if abs(h)+abs(k)==4 else 260
+        pat+=amplitude*np.exp(-((X-x)**2+(Y-y)**2)/8)
+    pat=rng.poisson(pat).astype(np.float32)
+    buf=io.BytesIO();np.savez_compressed(buf,image=tem,pattern=pat,pixel_A=px,kV=kv,Cs_mm=cs,k_per_px_invA=cal)
+    return buf.getvalue()
+
+def _style_dashboard(st):
+    # Static styling only; no user-controlled HTML.
+    st.markdown("""
+    <style>
+    div[data-testid="stMetric"] {
+        padding: .9rem .9rem .65rem;
+        border: 1px solid rgba(120,146,170,.28);
+        border-radius: 12px;
+        background: rgba(120,146,170,.055);
+    }
+    div[data-testid="stMetricValue"] { font-size: clamp(1.25rem, 2.2vw, 2rem); }
+    div[data-testid="stMetricLabel"] { font-weight: 500; }
+    div[data-testid="stFileUploaderDropzone"] {
+        border: 1px dashed rgba(108,181,212,.66);
+        border-radius: 12px;
+    }
+    [data-testid="stTabs"] [role="tablist"] { gap: .3rem; }
+    [data-testid="stTabs"] button[role="tab"] { padding: .6rem .85rem; }
+    </style>""",unsafe_allow_html=True)
+
+def _render_input_summary(st, out, arrays, is_demo):
+    if is_demo:
+        st.info("Built-in synthetic example — for exploring the interface, not experimental evidence or a validation benchmark.")
+    else:
+        st.success("Analysis complete · "+("TEM and diffraction" if len(arrays)==2 else
+                    ("TEM image" if "tem" in arrays else "Diffraction pattern")))
+    if out.get("case"):
+        st.caption(f"Challenge input: {out['case']} · simulated · dose: {out.get('simulation_dose')}")
+    d=out.get("diffraction")
+    c=out.get("ctf_exploratory")
+    if d:
+        cols=st.columns(3)
+        cols[0].metric("Proposed phase", _phase(d.get("specimen"),True))
+        cols[1].metric("Lattice parameter",_num(d.get("a_A"),4," Å"))
+        cols[2].metric("Peak coverage",_num(d.get("coverage_percent"),0,"%"))
+        if _review_diff(out):
+            st.warning("Diffraction review required — phase or lattice result is ambiguous or incompletely supported.")
+        else:
+            st.success("Diffraction passed initial radial screening. This does not confirm the specimen phase independently.")
+    elif "diffraction" in arrays:
+        st.info(out.get("diffraction_status","Diffraction result unavailable."))
+    if "tem" in arrays:
+        if c:
+            cols=st.columns(3)
+            cols[0].metric("Exploratory defocus",_num(c.get("defocus_nm"),1," nm"))
+            cols[1].metric("Astigmatism (peak-to-peak)",_num(c.get("astigmatism_peak_to_peak_nm"),1," nm"))
+            cols[2].metric("Exploratory correlation",_num(c.get("sector_correlation"),3))
+            st.warning("CTF requires review. This independent fitter is exploratory and may disagree with the validated Colab pipeline; the legacy bias correction is not applied.")
+        else:
+            st.info(out.get("ctf_status","CTF estimate unavailable."))
+    st.caption("Choose a result tab to inspect spectra, detected peaks, calibration and supporting evidence.")
+
+def _render_overview(st,out,arrays,visuals,is_demo):
+    if "saved_project_prediction" in out:
+        saved=out["saved_project_prediction"]
+        with st.container(border=True):
+            st.markdown("#### Saved project prediction")
+            st.caption("Existing predictions.csv result for an exact matched input. Historical prediction, not a fresh fit or ground truth.")
+            fields=[]
+            for k,label,unit in [("defocus_nm","Defocus"," nm"),("astigmatism_nm","Astigmatism"," nm"),("astigmatism_deg","Axis","°"),("a_A","Lattice parameter"," Å")]:
+                if k in saved: fields.append((label,_num(saved[k],4 if k=="a_A" else 2,unit)))
+            if saved.get("specimen"):fields.append(("Proposed specimen",_phase(saved["specimen"])))
+            if fields:st.table(_rows(fields))
+            else:st.caption("Unformatted historical values are available in the raw-data export.")
+    if len(arrays)==2:
+        left,right=st.columns(2)
+        left.image(normalize_image(visuals["tem"][0]),caption="TEM · FFT log power")
+        right.image(normalize_image(arrays["diffraction"]),caption="Diffraction pattern")
+    elif "tem" in arrays:
+        left,right=st.columns(2)
+        left.image(normalize_image(arrays["tem"]),caption="TEM · raw image")
+        right.image(normalize_image(visuals["tem"][0]),caption="TEM · FFT log power")
+    else:
+        a,b=st.columns([1,1])
+        a.image(normalize_image(arrays["diffraction"]),caption="Diffraction pattern")
+        with b:
+            st.markdown("#### Input information")
+            _render_metadata(st,out,arrays)
+    if len(arrays)==2 or "tem" in arrays:
+        with st.expander("Input information & calibration"):
+            _render_metadata(st,out,arrays)
+    st.markdown("#### Export")
+    c1,c2,c3=st.columns(3)
+    c1.download_button("Readable report",readable_report(out),file_name="TEM_Insight_Report.md",mime="text/markdown")
+    c2.download_button("Results CSV",export_analysis_csv(out),file_name="TEM_Insight_Analysis.csv",mime="text/csv")
+    c3.download_button("Complete JSON",json.dumps(out,indent=2,allow_nan=False),file_name="TEM_Insight_Report.json",mime="application/json")
+
+def _render_metadata(st,out,arrays):
+    meta=out.get("metadata",{})
+    items=[("Input type"," + ".join("TEM image" if k=="tem" else "Diffraction pattern" for k in arrays))]
+    items.extend((("TEM" if k=="tem" else "Diffraction")+" dimensions",f"{a.shape[1]} × {a.shape[0]} px") for k,a in arrays.items())
+    for key,label,unit,nd in [("pixel_A","TEM pixel size"," Å/px",6),("kV","Voltage"," kV",1),("Cs_mm","Spherical aberration"," mm",3),
+                              ("k_per_px_invA","Reciprocal calibration"," Å⁻¹/px",8),("camera_length_mm","Camera length"," mm",0)]:
+        if key in meta:items.append((label,_num(meta[key],nd,unit)))
+    st.table(_rows(items))
+    if meta:st.caption(out.get("calibration_source","Embedded metadata"))
+    else:st.caption("Calibration missing. Physical values are not assumed.")
+    for note in out.get("notes",[]): st.caption(note)
+
+def _render_tem_dashboard(st,out,arrays,visuals):
+    st.subheader("TEM image & directional spectra")
+    image=arrays["tem"]; power,q,profiles=visuals["tem"]
+    left,right=st.columns(2)
+    left.image(normalize_image(image),caption="Raw TEM image",clamp=True)
+    right.image(normalize_image(power),caption="Windowed FFT · log power",clamp=True)
+    meta=out.get("metadata",{})
+    st.caption(f"Pixel size: {_num(meta['pixel_A'],6,' Å/pixel')}" if "pixel_A" in meta else "Frequency expressed in cycles/pixel; physical calibration unavailable.")
+    fig,ax=_chart((8,3.1))
+    colors=("#56B4E9","#E69F00","#009E73","#CC79A7")
+    for (angle,profile),color in zip(profiles.items(),colors):
+        ax.plot(q,profile,label=f"{angle}°",linewidth=1.35,color=color)
+    ax.set_xlabel("Spatial frequency (Å⁻¹)" if "pixel_A" in meta else "Spatial frequency (cycles/pixel)")
+    ax.set_ylabel("Mean log power");ax.grid(alpha=.18,color="#B5C4D3")
+    ax.legend(ncol=4,loc="upper right",frameon=False,labelcolor="#D8E4ED",fontsize=8)
+    _show_chart(st,fig)
+    st.caption("Directional profiles use image coordinates; their differences do not establish optical astigmatism uniquely.")
+    st.subheader("Physical CTF fit")
+    fit=out.get("ctf_exploratory")
+    if fit:
+        st.warning("Exploratory estimate — review required. This is not the validated TEM-view fitter.")
+        st.table(_rows([
+            ("Defocus",_num(fit.get("defocus_nm"),2," nm")),
+            ("Astigmatism (peak-to-peak)",_num(fit.get("astigmatism_peak_to_peak_nm"),2," nm")),
+            ("Axis in image coordinates",_num(fit.get("astigmatism_axis_deg_image_coordinates"),1,"°")),
+            ("Sector correlation",_num(fit.get("sector_correlation"),3)),
+            ("Alternative defocus margin",_num(fit.get("alternative_mean_defocus_margin"),3)),
+            ("Sign search",fit.get("sign_search","Unknown")),
+        ]))
+        st.caption(fit.get("method",""))
+    else:
+        st.info(out.get("ctf_status","Physical CTF fit unavailable."))
+    st.caption(out.get("bias_correction_status",""))
+    if out.get("embedded_fit_unverified"):
+        with st.expander("Embedded fit values (unverified)"):
+            st.table(_rows([(k.replace("_"," "),_num(v,4)) for k,v in out["embedded_fit_unverified"].items()]))
+
+def _render_diff_dashboard(st,out,arrays,visuals):
+    st.subheader("Diffraction spot analysis")
+    p=arrays["diffraction"]; coords=visuals.get("diffraction");d=out.get("diffraction")
+    if not d or coords is None:
+        st.image(normalize_image(p),caption="Diffraction pattern",clamp=True)
+        st.info(out.get("diffraction_status","Physical lattice fit unavailable."));return
+    left,right=st.columns([1.15,1])
+    with left:
+        fig,ax=plt.subplots(figsize=(4.7,4.7),facecolor="#111C28")
+        ax.imshow(normalize_image(p),cmap="gray")
+        coords=np.asarray(coords)
+        if coords.ndim==2 and coords.shape[1]==2 and len(coords):
+            ax.scatter(coords[:,1],coords[:,0],facecolors="none",edgecolors="#00d6ff",linewidths=1.2,s=36)
+        ax.set_axis_off();fig.subplots_adjust(left=.015,right=.985,top=.985,bottom=.015)
+        _show_chart(st,fig)
+        st.caption("Cyan rings show detected peak locations, not necessarily indexed reflections.")
+    with right:
+        st.markdown("#### "+_phase(d.get("specimen")))
+        st.caption("Proposed material from radial shell comparison")
+        st.metric("Lattice estimate",_num(d.get("a_A"),4," Å"))
+        st.metric("Match score",_num(d.get("match_score"),4))
+        st.caption("Similarity score, not a calibrated probability.")
+        total=int(d.get("detected_peaks",0)); indexed=int(d.get("indexed_peaks",0))
+        coverage=min(1.,max(0.,indexed/max(total,1)))
+        st.markdown(f"**{indexed} of {total} detected peaks indexed**")
+        st.progress(coverage)
+        st.caption(f"{coverage*100:.1f}% peak coverage · radial matching only")
+        if _review_diff(out):st.warning("Manual review required")
+        else:st.success("Passes initial radial screening")
+    adv=out.get("advanced_lattice")
+    if adv:
+        st.subheader("Lattice refinement")
+        c1,c2,c3=st.columns(3)
+        c1.metric("Reference",_num(adv.get("reference_A"),4," Å"))
+        c2.metric("Conditional refinement",_num(adv.get("conditional_lattice_A"),4," Å"))
+        c3.metric("Relative difference",_num(adv.get("relative_difference_percent"),3,"%"))
+        try:
+            ref=float(adv["reference_A"]); original=float(d["a_A"]); refined=float(adv["conditional_lattice_A"])
+            if ref>0 and np.all(np.isfinite([ref,original,refined])):
+                delta=np.array([(original/ref-1)*100,(refined/ref-1)*100])
+                extent=max(.1,abs(delta).max()*1.5)
+                fig,ax=_chart((7,2.35))
+                ax.axvline(0,color="#B5C4D3",ls="--",lw=1.1,label="Reference")
+                ax.scatter(delta,[1,0],s=85,c=["#56B4E9","#E69F00"],zorder=3)
+                for v,y in zip(delta,[1,0]):
+                    ax.annotate(f"{v:+.3f}%",(v,y),xytext=(7 if v<=0 else -7,10),textcoords="offset points",
+                                color="#E5EEF6",ha="left" if v<=0 else "right",fontsize=9)
+                ax.set_yticks([0,1],["Conditional fit","Original estimate"])
+                ax.set_xlim(-extent,extent);ax.set_ylim(-.45,1.45);ax.set_xlabel("Relative difference from reference (%)")
+                ax.grid(axis="x",alpha=.15);_show_chart(st,fig)
+        except (KeyError,TypeError,ValueError,ArithmeticError):
+            pass
+        st.caption("Conditional wide-search fit assumes the proposed material. Relative difference does not establish physical strain or uncertainty.")
+        if _review_diff(out):st.warning("Do not use this estimate as a verified lattice measurement until the phase and calibration are checked.")
+        with st.expander("Detailed fit and calibration"):
+            st.table(_rows([
+                ("Match margin",_num(d.get("confidence_margin"),4)),
+                ("Reciprocal calibration",_num(d.get("calibration_invA_per_px"),8," Å⁻¹/px")),
+                ("Refinement score",_num(adv.get("score"),4)),
+                ("Distinct reflection shells",adv.get("distinct_reflection_shells","Unavailable")),
+                ("Refinement peak coverage",_num(adv.get("coverage_percent"),1,"%")),
+                ("Classification method",d.get("method","")),
+                ("Refinement method",adv.get("method","")),
+            ]))
+
+def _render_evidence(st,out):
+    st.subheader("Project validation")
+    v=out.get("validation_context",{})
+    if "paired_simulated_images" in v:
+        a=float(v["original_defocus_MAE_nm"]);b=float(v["corrected_defocus_MAE_nm"]);n=int(v["paired_simulated_images"])
+        cols=st.columns(3)
+        cols[0].metric("Paired simulated images",str(n))
+        cols[1].metric("Original MAE",_num(a,3," nm"))
+        cols[2].metric("Corrected MAE",_num(b,3," nm"))
+        fig,ax=_chart((6,2.6))
+        bars=ax.barh(["Original","Bias-corrected"],[a,b],color=["#7597B8","#3FC0AD"],height=.48)
+        ax.invert_yaxis();ax.set_xlim(0,max(a,b,.01)*1.32);ax.set_xlabel("Defocus mean absolute error (nm)")
+        for bar,val in zip(bars,[a,b]):ax.text(val+max(a,b,.01)*.025,bar.get_y()+bar.get_height()/2,f"{val:.3f}",color="#E5EEF6",va="center")
+        _show_chart(st,fig)
+        if a>0:st.caption(f"Paired mean error change: {(a-b)/a*100:+.1f}% reduction (negative indicates an increase).")
+    st.info(v.get("scope","No independent validation results are available."))
+    st.markdown("#### Method & limits")
+    st.markdown("- TEM: windowed FFT, sector spectra and exploratory CTF correlation.\n- Diffraction: radial shell matching and candidate-conditioned wider lattice search.\n- Missing calibration is never inferred. Similarity scores are not probabilities.\n- The existing simulation validation does not validate the new exploratory fitter.")
+    with st.expander("Technical data (JSON)"):
+        st.json(out,expanded=False)
+
+def readable_report(out):
+    lines=["# TEM-Insight | Scientific diagnostic report","",
+           "Input: "+", ".join(out.get("input_types",[])),
+           "Calibration source: "+out.get("calibration_source","Unavailable")]
+    if out.get("input_origin"):lines.append("Input origin: "+out["input_origin"])
+    if out.get("case"):lines.append("Challenge case: "+str(out["case"]))
+    lines.append("")
+    d=out.get("diffraction")
+    if d:
+        lines+=["## Diffraction",f"- Proposed material: {_phase(d.get('specimen'))}",
+                f"- Lattice estimate: {_num(d.get('a_A'),4,' Å')}",
+                f"- Match score (not probability): {_num(d.get('match_score'),4)}",
+                f"- Indexed peaks: {d.get('indexed_peaks','?')}/{d.get('detected_peaks','?')}",
+                "- Review required." if _review_diff(out) else "- Passed provisional radial screening only."]
+    elif out.get("diffraction_status"):lines+=["## Diffraction",out["diffraction_status"]]
+    a=out.get("advanced_lattice")
+    if a:lines+=["",f"Conditional lattice refinement: {_num(a.get('conditional_lattice_A'),4,' Å')} (proposed material assumed; not a verified strain measurement)."]
+    c=out.get("ctf_exploratory")
+    if c:
+        lines+=["","## CTF (exploratory; review required)",f"- Defocus: {_num(c.get('defocus_nm'),2,' nm')}",
+                f"- Astigmatism, peak-to-peak: {_num(c.get('astigmatism_peak_to_peak_nm'),2,' nm')}",
+                f"- Axis in image coordinates: {_num(c.get('astigmatism_axis_deg_image_coordinates'),1,'°')}",
+                f"- Correlation: {_num(c.get('sector_correlation'),3)}",out.get("bias_correction_status","")]
+    elif out.get("ctf_status"):lines+=["","## CTF",out["ctf_status"]]
+    if out.get("saved_project_prediction"):
+        lines+=["","## Saved project prediction (historical; exact matched input)"]
+        lines.extend(f"- {k}: {v}" for k,v in out["saved_project_prediction"].items())
+    lines+=["","## Validation scope",out.get("validation_context",{}).get("scope","Unavailable"),
+            "This report is advisory; physical fit and material identity require independent confirmation."]
+    return "\n".join(lines)
+
+def render_visual_diagnostics(preferred_mode=None):
     import streamlit as st
-    st.title("TEM-Insight · Automatic Analysis")
-    st.caption("One upload. All applicable analyses. One downloadable report.")
-    st.caption("NPZ files are routed by their array keys: image → TEM, pattern → diffraction. Both keys run both branches.")
-    uploaded=st.file_uploader("Drop a TEM image or diffraction pattern",type=["npz","png","jpg","jpeg","tif","tiff"],
-                              help="16 MB maximum; numeric 16–1024 px arrays. NPZ supports image and/or pattern and numeric metadata.")
-    if uploaded is None:
-        st.info("Upload one file to begin. Challenge files receive automatic calibration. Other files need embedded acquisition metadata for physical fitting.")
+    _style_dashboard(st)
+    diffraction_only=preferred_mode=="diffraction"
+    st.title("Diffraction Analysis" if diffraction_only else "Automatic Analysis")
+    st.caption("Upload a pattern to inspect peak coverage and lattice estimates." if diffraction_only else
+               "Upload one file for TEM and diffraction analysis, calibration, diagnostics and reports.")
+    namespace="diff_ui" if diffraction_only else "auto_ui"
+    with st.container(border=True):
+        st.markdown("#### Your input")
+        uploaded=st.file_uploader("Drop a diffraction pattern" if diffraction_only else "Drop a TEM image or diffraction pattern",
+            type=["npz","png","jpg","jpeg","tif","tiff"],key=namespace+"_upload",
+            help="Up to 16 MB, 16–1024 pixels per side. NPZ may contain image, pattern or both.")
+        st.caption("NPZ · PNG · JPEG · TIFF | 16 MB analysis limit")
+        d1,d2=st.columns([1,2])
+        if d1.button("Try built-in demo",key=namespace+"_demo",disabled=uploaded is not None):
+            st.session_state[namespace+"_demo_active"]=True
+        if st.session_state.get(namespace+"_demo_active") and uploaded is None:
+            if d2.button("Clear demo",key=namespace+"_clear"):
+                st.session_state[namespace+"_demo_active"]=False
+    is_demo=uploaded is None and st.session_state.get(namespace+"_demo_active",False)
+    if uploaded is None and not is_demo:
+        st.info("Upload a file or try the built-in synthetic example. Exact challenge files are automatically calibrated; new files need valid metadata for physical measurements.")
+        st.markdown("#### What you'll get")
+        c1,c2,c3=st.columns(3)
+        with c1:st.markdown("**Image diagnostics**\n\nFourier spectra and visual peak inspection.")
+        with c2:st.markdown("**Measurement screening**\n\nPhase, lattice or exploratory optics estimates.")
+        with c3:st.markdown("**Scientific exports**\n\nReadable report, CSV and full technical results.")
         return
-    if uploaded.size>MAX_FILE:
-        st.error("File exceeds the 16 MB analysis limit."); return
-    raw=uploaded.getvalue(); suffix=Path(uploaded.name).suffix.lower()
-    kind="tem"
-    if suffix!=".npz":
-        kind=st.radio("Raster image type (not encoded in this format)",["tem","diffraction"],horizontal=True,
+    if uploaded is not None:
+        st.session_state[namespace+"_demo_active"]=False
+        if uploaded.size>MAX_FILE:st.error("File exceeds the 16 MB analysis limit.");return
+        raw=uploaded.getvalue();filename=uploaded.name
+    else:
+        raw=demo_bytes();filename="synthetic_demo.npz"
+    suffix=Path(filename).suffix.lower();kind="diffraction" if diffraction_only else "tem"
+    if suffix!=".npz" and not diffraction_only:
+        kind=st.radio("Image type",["tem","diffraction"],horizontal=True,key=namespace+"_raster",
                       format_func=lambda x:"TEM image" if x=="tem" else "Diffraction pattern")
     try:
-        arrays,metadata,known,notes=load_unified(raw,uploaded.name,kind)
+        arrays,metadata,known,notes=load_unified(raw,filename,kind)
     except (ValueError,KeyError,OSError,EOFError,zipfile.BadZipFile,Image.DecompressionBombError):
-        st.error("Could not read file safely. Use a valid numeric NPZ image/pattern or supported single-frame image."); return
+        st.error("Could not read this file. Use a finite numeric NPZ image/pattern or a supported single-frame image.");return
+    if diffraction_only:
+        if "diffraction" not in arrays:
+            st.info("This input is a TEM image, not a diffraction pattern. Open Automatic Analysis to inspect it.");return
+        arrays={"diffraction":arrays["diffraction"]}
+        # Hide TEM-only optics metadata when this view analyzes just diffraction.
+        metadata={k:v for k,v in metadata.items() if k not in
+                  ("pixel_A","Cs_mm","defocus_nm","astigmatism_nm","astigmatism_deg","score")}
+        notes.append("Diffraction tool: only the pattern array is analyzed. For both arrays, use Automatic Analysis.")
+    if is_demo:notes.append("Generated synthetic demo; not challenge data or an independent validation case.")
     if not known:
         need_tem=("tem" in arrays and not all(k in metadata for k in ("pixel_A","kV","Cs_mm")))
         need_diff=("diffraction" in arrays and "k_per_px_invA" not in metadata)
         if need_tem or need_diff:
-            with st.expander("Optional calibration for uncalibrated data"):
-                st.caption("The basic image review is automatic. Physical fitting needs verified calibration; do not guess.")
-                if st.checkbox("I have measured calibration metadata", key="unified_confirm_metadata"):
+            with st.expander("Provide missing calibration (optional)"):
+                st.caption("Image preview works without calibration. Use physical values only when measured or supplied by your instrument.")
+                if st.checkbox("I have measured calibration metadata",key=namespace+"_confirm_metadata"):
                     if "tem" in arrays:
                         for key,label,low,high in [("pixel_A","Pixel size (Å/pixel)",.05,100.),("kV","Voltage (kV)",20.,1000.),("Cs_mm","Cs (mm)",-10.,10.)]:
                             if key not in metadata:
-                                val=st.number_input(label,min_value=low,max_value=high,value=None,key="unified_"+key)
-                                if val is not None: metadata[key]=float(val)
+                                val=st.number_input(label,min_value=low,max_value=high,value=None,key=namespace+"_"+key)
+                                if val is not None:metadata[key]=float(val)
                     if need_diff:
-                        val=st.number_input("Reciprocal calibration (Å⁻¹/pixel)",min_value=.00001,max_value=.5,value=None,format="%.6f",key="unified_diff_cal")
-                        if val is not None: metadata["k_per_px_invA"]=float(val)
-    signature=hashlib.sha256(raw+json.dumps([kind,metadata],sort_keys=True).encode()).hexdigest()
-    cache=st.session_state.get("unified_analysis")
+                        val=st.number_input("Reciprocal calibration (Å⁻¹/pixel)",min_value=.00001,max_value=.5,value=None,format="%.6f",key=namespace+"_cal")
+                        if val is not None:metadata["k_per_px_invA"]=float(val)
+    signature=hashlib.sha256(raw+json.dumps([preferred_mode,kind,metadata],sort_keys=True).encode()).hexdigest()
+    cache=st.session_state.get(namespace+"_analysis_v3")
     if not cache or cache["signature"]!=signature:
-        with st.spinner("Calculating applicable analyses…"):
+        with st.spinner("Analyzing file…"):
             try:
                 out,visuals=analyse_all(arrays,metadata,known,notes)
+                if is_demo:out["input_origin"]="Generated synthetic demo; not validation evidence"
             except Exception as exc:
                 st.error(f"Analysis failed ({type(exc).__name__}). No results were inferred.");return
-        st.session_state["unified_analysis"]={"signature":signature,"out":out,"visuals":visuals}
-    else:
-        out,visuals=cache["out"],cache["visuals"]
-    st.success("File processed · "+("TEM + diffraction" if len(arrays)==2 else list(arrays)[0].upper()))
-    if known: st.caption(f"{known['case']} · supplied Challenge 03 calibration · simulated · dose: {known['dose']}")
-    if notes:
-        for note in notes: st.caption(note)
-    if "saved_project_prediction" in out:
-        st.subheader("Saved project result")
-        st.caption("Retrieved from your existing predictions.csv for this exact challenge input. These numbers are historical predictions, not a new fit or ground truth.")
-        st.json(out["saved_project_prediction"])
-    if "tem" in arrays:
-        st.subheader("TEM / CTF diagnostics")
-        image=arrays["tem"];power,q,profiles=visuals["tem"]
-        l,r=st.columns(2);l.image(normalize_image(image),caption="TEM image",clamp=True)
-        r.image(normalize_image(power),caption="FFT log power",clamp=True)
-        st.caption(f"Pixel size: {metadata.get('pixel_A','unknown')} Å/pixel" if "pixel_A" in metadata else "Frequency in cycles/pixel; no physical calibration.")
-        fig,ax=plt.subplots(figsize=(8,3))
-        for a,p in profiles.items():ax.plot(q,p,label=f"{a}°")
-        ax.set_xlabel("Spatial frequency (Å⁻¹)" if "pixel_A" in metadata else "Spatial frequency (cycles/pixel)")
-        ax.set_ylabel("Mean log power");ax.legend(ncol=4);ax.grid(alpha=.2)
-        st.pyplot(fig);plt.close(fig)
-        if "ctf_exploratory" in out:
-            st.warning("A fresh exploratory CTF fit was computed. It can disagree with the validated Colab pipeline and must not be used as a final corrected result.")
-            with st.expander("Inspect exploratory fit parameters"):
-                st.json(out["ctf_exploratory"])
-        else: st.info(out.get("ctf_status","CTF estimate unavailable."))
-        st.caption(out["bias_correction_status"])
-        if "embedded_fit_unverified" in out:
-            st.markdown("**Embedded fit values (unverified)**");st.json(out["embedded_fit_unverified"])
-    if "diffraction" in arrays:
-        st.subheader("Diffraction / lattice analysis")
-        p=arrays["diffraction"]
-        coords=visuals.get("diffraction")
-        if coords is not None:
-            fig,ax=plt.subplots(figsize=(5,5));ax.imshow(normalize_image(p),cmap="gray")
-            coords=np.asarray(coords)
-            if coords.ndim==2 and coords.shape[1]==2 and len(coords):
-                ax.scatter(coords[:,1],coords[:,0],facecolors="none",edgecolors="#00d6ff",s=30)
-            ax.set_axis_off();st.pyplot(fig);plt.close(fig)
-            st.markdown("**Proposed specimen and lattice estimate**")
-            st.json(out["diffraction"])
-            st.markdown("**Conditional wider lattice refinement**")
-            st.json(out["advanced_lattice"])
-            if out["diffraction"]["requires_review"] or out["advanced_lattice"]["requires_review"]:
-                st.warning("Review required: phase ambiguity, limited peak coverage or weak fit. Do not interpret the conditional estimate as strain.")
-            else:
-                st.caption("Passed provisional radial screening, not independent phase confirmation.")
-        else:
-            st.image(normalize_image(p),caption="Diffraction pattern")
-            st.info(out.get("diffraction_status","Lattice fit unavailable."))
-    with st.expander("Validation and methodology"):
-        st.json(out["validation_context"])
-        st.caption("Previous simulation validation is not a validation of the new CTF estimator. Diffraction uses radial shell matching, not full crystallographic indexing. Unknown calibration is never inferred. AI interpretation is advisory.")
-    st.subheader("Export combined scientific report")
-    exp1,exp2=st.columns(2)
-    exp1.download_button("Download scientific report (JSON)",json.dumps(out,indent=2,allow_nan=False),file_name="TEM_Insight_Report.json",mime="application/json")
-    exp2.download_button("Download results (CSV)",export_analysis_csv(out),file_name="TEM_Insight_Analysis.csv",mime="text/csv")
-    # Optional AI review remains protected. Free processing above never calls an external API.
+        st.session_state[namespace+"_analysis_v3"]={"signature":signature,"out":out,"visuals":visuals}
+    else:out,visuals=cache["out"],cache["visuals"]
+    _render_input_summary(st,out,arrays,is_demo)
+    labels=["Overview"]
+    if "tem" in arrays:labels.append("TEM & CTF")
+    if "diffraction" in arrays:labels.append("Diffraction & Lattice")
+    labels.append("Validation")
+    tabs=dict(zip(labels,st.tabs(labels)))
+    with tabs["Overview"]:_render_overview(st,out,arrays,visuals,is_demo)
+    if "TEM & CTF" in tabs:
+        with tabs["TEM & CTF"]:_render_tem_dashboard(st,out,arrays,visuals)
+    if "Diffraction & Lattice" in tabs:
+        with tabs["Diffraction & Lattice"]:_render_diff_dashboard(st,out,arrays,visuals)
+    with tabs["Validation"]:_render_evidence(st,out)
+    # Optional AI review remains protected. Free processing never calls an external API.
     try:
         key=str(st.secrets.get("ANTHROPIC_API_KEY","")); code=str(st.secrets.get("AI_ACCESS_CODE",""))
     except Exception:

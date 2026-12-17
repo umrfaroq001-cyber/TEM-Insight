@@ -90,7 +90,22 @@ elif page == "CTF Correction":
 
         result = correct_ctf(df, ast, angle)
 
-        st.json(result)
+        from visual_diagnostics import json_safe
+
+        result = json_safe(result)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Corrected defocus", f"{float(result['defocus_nm']):.2f} nm")
+        c2.metric("Astigmatism", f"{float(result['astigmatism_nm']):.2f} nm")
+        c3.metric("Astigmatism axis", f"{float(result['astigmatism_deg']):.1f}°")
+        st.caption("Correction from supplied fit parameters; not an independent image fit.")
+        st.download_button(
+            "Download corrected parameters",
+            pd.DataFrame([result]).to_csv(index=False),
+            "ctf_correction.csv",
+            "text/csv"
+        )
+        with st.expander("Technical output"):
+            st.json(result, expanded=False)
 
     st.caption(
         "Uses existing CTF estimates. "
@@ -100,254 +115,8 @@ elif page == "CTF Correction":
 
 
 elif page == "Diffraction Analysis":
-
-    from pathlib import Path
-
-    st.header("Electron Diffraction Analysis")
-
-    metadata = pd.read_csv(
-        Path(__file__).with_name(
-            "diffraction_metadata.csv"
-        )
-    )
-
-    mode = st.radio(
-        "Select input source",
-        ["Built-in demonstration", "Upload pattern"]
-    )
-
-    pattern = None
-    calibration = 0.0
-    camera = 0
-
-    if mode == "Built-in demonstration":
-
-        calibration = 0.008
-        lattice = 5.431
-
-        yy, xx = np.indices((256, 256))
-        center = 127.5
-
-        pattern = np.full((256, 256), 0.05)
-
-        reflections = [
-            (0, 0, 5.0),
-            (2, 2, 1.2), (-2, -2, 1.2),
-            (2, -2, 0.7), (-2, 2, 0.7),
-            (4, 0, 1.0), (-4, 0, 1.0),
-            (0, 4, 0.65), (0, -4, 0.65),
-            (4, 4, 0.6), (-4, 4, 0.6),
-            (4, -4, 0.6), (-4, -4, 0.6)
-        ]
-
-        for h, k, amplitude in reflections:
-
-            x = center + h/lattice/calibration
-            y = center + k/lattice/calibration
-
-            pattern += amplitude * np.exp(
-                -((xx-x)**2 + (yy-y)**2)/8
-            )
-
-        st.info(
-            "Synthetic silicon demonstration. "
-            "Reference lattice parameter: 5.431 Å."
-        )
-
-    else:
-
-        uploaded = st.file_uploader(
-            "Upload diffraction pattern",
-            type=["npz"]
-        )
-
-        if uploaded is not None:
-
-            filename = Path(uploaded.name).name
-
-            match = metadata[
-                metadata["filename"] == filename
-            ]
-
-            if not match.empty:
-
-                calibration = float(
-                    match.iloc[0]["k_per_px_invA"]
-                )
-
-                camera = int(
-                    match.iloc[0]["camera_length_mm"]
-                )
-
-                st.success(
-                    "Calibration retrieved automatically."
-                )
-
-            else:
-
-                st.warning(
-                    "Unknown filename. Enter the "
-                    "instrument calibration manually."
-                )
-
-            manual = st.checkbox(
-                "Enter or override calibration",
-                value=match.empty,
-                key="override_" + filename
-            )
-
-            if manual or match.empty:
-
-                calibration = st.number_input(
-                    "Calibration (Å⁻¹/pixel)",
-                    min_value=0.0,
-                    value=calibration,
-                    step=0.000001,
-                    format="%.9f",
-                    key="cal_" + filename
-                )
-
-                camera = st.number_input(
-                    "Camera length (mm)",
-                    min_value=0,
-                    value=camera,
-                    key="cam_" + filename
-                )
-
-            try:
-
-                with np.load(
-                    uploaded,
-                    allow_pickle=False
-                ) as data:
-
-                    pattern = data["pattern"]
-
-            except Exception as error:
-                st.error(str(error))
-
-    if pattern is not None:
-
-        try:
-
-            if calibration <= 0:
-                raise ValueError(
-                    "A positive calibration is required."
-                )
-
-            if (
-                pattern.ndim != 2
-                or not np.isfinite(pattern).all()
-                or pattern.min() < 0
-                or pattern.mean() <= 0
-            ):
-                raise ValueError("Invalid diffraction pattern")
-
-            st.caption(
-                f"Calibration: {calibration:.9f} Å⁻¹/pixel"
-            )
-
-            if camera > 0:
-                st.caption(
-                    f"Camera length: {camera} mm"
-                )
-
-            result = analyse_diffraction(
-                pattern, calibration
-            )
-
-            if result["specimen"] == "au" and camera >= 1500:
-
-                refined = refine_gold_lattice(
-                    pattern, calibration
-                )
-
-                if (
-                    np.isfinite(refined)
-                    and abs(
-                        refined / REFERENCE["au"] - 1
-                    ) < 0.025
-                ):
-                    result["a_A"] = refined
-
-            q, weights, coords = (
-                extract_diffraction_features(
-                    pattern, calibration
-                )
-            )
-
-            fig, ax = plt.subplots(figsize=(6, 6))
-
-            ax.imshow(
-                np.log1p(pattern),
-                cmap="gray"
-            )
-
-            ax.scatter(
-                coords[:, 1],
-                coords[:, 0],
-                facecolors="none",
-                edgecolors="red",
-                s=60
-            )
-
-            ax.set_title("Detected diffraction features")
-            ax.axis("off")
-
-            st.pyplot(fig)
-            plt.close(fig)
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "Predicted material",
-                result["specimen"].upper()
-            )
-
-            c2.metric(
-                "Lattice parameter",
-                f"{result['a_A']:.5f} Å"
-            )
-
-            c3.metric(
-                "Match score",
-                f"{result['match_score']:.4f}"
-            )
-
-            if result["requires_review"]:
-                st.warning(
-                    "Prediction requires further review."
-                )
-            else:
-                st.success(
-                    "Prediction passes internal quality checks."
-                )
-
-            result = {
-                k: v.item()
-                if isinstance(v, np.generic)
-                else v
-                for k, v in result.items()
-            }
-
-            result["calibration_invA_per_px"] = calibration
-
-            st.json(result)
-
-            st.download_button(
-                "Download individual analysis",
-                pd.DataFrame([result]).to_csv(index=False),
-                "diffraction_analysis.csv",
-                "text/csv"
-            )
-
-            st.caption(
-                "Limited to Au, Si and STO. Match scores "
-                "are not calibrated probabilities."
-            )
-
-        except Exception as error:
-            st.error(str(error))
+    from visual_diagnostics import render_visual_diagnostics
+    render_visual_diagnostics(preferred_mode="diffraction")
 
 elif page == "Batch Predictions":
 
