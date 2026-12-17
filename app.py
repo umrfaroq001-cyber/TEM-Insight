@@ -1,18 +1,39 @@
+from pathlib import Path
 
 import streamlit as st
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from diffraction import (
-    analyse_diffraction,
-    extract_diffraction_features,
-    refine_gold_lattice,
-    REFERENCE
+from ctf_analysis import correct_ctf
+from visual_diagnostics import (
+    render_shared_input,
+    render_visual_diagnostics,
+    json_safe,
 )
 
-from ctf_analysis import correct_ctf
-from visual_diagnostics import render_shared_input, render_visual_diagnostics
+APP_DIR = Path(__file__).parent
+
+# Defocus range (nm) covered by the calibration set, e.g. (-150.0, -20.0).
+# Set this from your calibration CSV. While it is None, no range check is done.
+CAL_DEFOCUS_RANGE = None
+
+# Provisional screening thresholds. They rest on one failed validation group
+# and should be re-derived from the calibration set.
+ASTIG_RATIO_WARN = 0.75
+FIT_SCORE_MIN = 0.4
+
+
+@st.cache_data
+def load_csv(name):
+    return pd.read_csv(APP_DIR / name)
+
+
+def bootstrap_ci(values, n=10000, seed=0):
+    rng = np.random.default_rng(seed)
+    means = rng.choice(values, size=(n, len(values))).mean(axis=1)
+    return np.percentile(means, [2.5, 97.5])
+
 
 st.set_page_config(
     page_title="TEM-Insight",
@@ -23,8 +44,7 @@ st.set_page_config(
 st.sidebar.title("🔬 TEM-Insight")
 
 st.sidebar.caption(
-    "Dose-Adaptive and Bias-Corrected "
-    "Physics-Informed TEM Analysis"
+    "Bias-Corrected Physics-Informed TEM Analysis"
 )
 
 section = st.sidebar.radio(
@@ -71,40 +91,66 @@ if page == "Home":
     c3.metric("Total predictions", 92)
 
     st.info(
-        "Validated median defocus bias correction "
-        "and training-free crystallographic analysis."
+        "Median defocus bias correction tested on held-out "
+        "simulated groups, and training-free crystallographic analysis."
     )
 
 elif page == "CTF Correction":
     if shared_input is not None:
-        render_visual_diagnostics(preferred_mode="ctf",shared_input=shared_input)
+        render_visual_diagnostics(preferred_mode="ctf", shared_input=shared_input)
     else:
         st.header("Defocus and Astigmatism Correction")
         st.caption("Upload once in the sidebar for automatic TEM diagnostics, or supply existing fit values below.")
-    with st.expander("Manual correction for existing TEM-view fit parameters",expanded=shared_input is None):
+
+    with st.expander("Manual correction for existing TEM-view fit parameters", expanded=shared_input is None):
         st.caption("Supply parameters from your original calibrated CTF estimator, not exploratory estimates.")
-        df = st.number_input(
-            "Estimated defocus (nm)", value=-80.0
-        )
 
-        ast = st.number_input(
-            "Estimated astigmatism (nm)", value=20.0
-        )
+        # A form plus session_state keeps the result on screen after the
+        # download button triggers a rerun.
+        with st.form("ctf_manual_form"):
+            defocus_in = st.number_input(
+                "Estimated defocus (nm)", value=-80.0
+            )
 
-        angle = st.number_input(
-            "Estimated orientation (degrees)", value=45.0
-        )
+            ast_in = st.number_input(
+                "Estimated astigmatism (nm)", value=20.0, min_value=0.0
+            )
 
-        if st.button("Correct parameters"):
+            angle_in = st.number_input(
+                "Estimated orientation (degrees)", value=45.0
+            )
 
-            result = correct_ctf(df, ast, angle)
+            submitted = st.form_submit_button("Correct parameters")
 
-            from visual_diagnostics import json_safe
+        if submitted:
+            st.session_state["ctf_manual_result"] = json_safe(
+                correct_ctf(defocus_in, ast_in, angle_in)
+            )
+            st.session_state["ctf_manual_input"] = (defocus_in, ast_in)
 
-            result = json_safe(result)
+        if "ctf_manual_result" in st.session_state:
+            result = st.session_state["ctf_manual_result"]
+            used_defocus, used_ast = st.session_state["ctf_manual_input"]
+
+            if CAL_DEFOCUS_RANGE is not None:
+                lo, hi = CAL_DEFOCUS_RANGE
+                if not (lo <= used_defocus <= hi):
+                    st.warning(
+                        f"Defocus {used_defocus:.1f} nm is outside the calibrated "
+                        f"range ({lo:.0f} to {hi:.0f} nm). The correction is not "
+                        "validated here."
+                    )
+
+            if used_ast > ASTIG_RATIO_WARN * abs(used_defocus):
+                st.warning(
+                    "Astigmatism is comparable to the defocus. The original fit "
+                    "failed in this regime during validation, so treat this "
+                    "result as unreliable."
+                )
+
             c1, c2, c3 = st.columns(3)
-            c1.metric("Corrected defocus", f"{float(result['defocus_nm']):.2f} nm")
-            c2.metric("Astigmatism", f"{float(result['astigmatism_nm']):.2f} nm")
+            c1.metric("Corrected defocus", f"{float(result['defocus_nm']):.1f} nm")
+            c2.metric("Astigmatism", f"{float(result['astigmatism_nm']):.1f} nm")
             c3.metric("Astigmatism axis", f"{float(result['astigmatism_deg']):.1f}°")
             st.caption("Correction from supplied fit parameters; not an independent image fit.")
             st.download_button(
@@ -119,35 +165,81 @@ elif page == "CTF Correction":
         st.caption("Only use this correction with supplied parameters from the original calibrated estimator. It is not a correction for the exploratory CTF fit above.")
 
 elif page == "Diffraction Analysis":
-    render_visual_diagnostics(preferred_mode="diffraction",shared_input=shared_input)
+    render_visual_diagnostics(preferred_mode="diffraction", shared_input=shared_input)
 
 elif page == "Batch Predictions":
 
     st.header("Hackathon Predictions")
 
-    df = pd.read_csv("predictions.csv")
+    predictions = load_csv("predictions.csv")
 
-    st.dataframe(df)
+    st.dataframe(predictions)
 
     st.download_button(
         "Download predictions.csv",
-        df.to_csv(index=False),
+        predictions.to_csv(index=False),
         "predictions.csv",
         "text/csv"
     )
 
-
 elif page == "Validation":
 
-    from pathlib import Path
+    st.header("Held-out Simulation Validation")
 
-    st.header("Independent Simulation Validation")
+    val = load_csv("independent_validation.csv")
 
-    val = pd.read_csv(
-        Path(__file__).with_name(
-            "independent_validation.csv"
-        )
+    # ---- Group-level view: one group = one independent test case ----
+    groups = val.groupby("group").agg(
+        true_defocus_nm=("true_defocus_nm", "first"),
+        true_astigmatism_nm=("true_astigmatism_nm", "first"),
+        fit_score=("score", "mean"),
+        baseline_AE=("defocus_AE", "mean"),
+        corrected_AE=("corrected_AE", "mean"),
+        baseline_score=("benchmark_score", "mean"),
+        corrected_score=("corrected_score", "mean"),
     )
+    groups["flag"] = np.where(
+        groups["fit_score"] < FIT_SCORE_MIN, "fit failure", ""
+    )
+
+    n_groups = len(groups)
+    n_improved = int((groups["corrected_AE"] < groups["baseline_AE"]).sum())
+    failed = groups.index[groups["flag"] != ""].tolist()
+    median_before = groups["baseline_AE"].median()
+    median_after = groups["corrected_AE"].median()
+    ci_lo, ci_hi = bootstrap_ci(
+        (groups["baseline_AE"] - groups["corrected_AE"]).values
+    )
+
+    g1, g2, g3, g4 = st.columns(4)
+    g1.metric("Independent groups", n_groups)
+    g2.metric(
+        "Median group error (nm)",
+        f"{median_after:.2f}",
+        f"{median_after - median_before:+.2f}",
+        delta_color="inverse"
+    )
+    g3.metric("Groups improved", f"{n_improved} / {n_groups}")
+    g4.metric("Fit failures", len(failed))
+
+    st.caption(
+        f"Mean error reduction: {ci_lo:.2f} to {ci_hi:.2f} nm "
+        "(95% bootstrap interval over groups). Each group contributes "
+        "four dose rows with nearly identical estimates, so the number "
+        "of independent tests is the number of groups."
+    )
+
+    if failed:
+        st.warning(
+            f"Group(s) {failed} have a low fit score and large errors. "
+            "The bias correction does not repair failed fits, and these "
+            "groups dominate the mean error below."
+        )
+
+    st.dataframe(groups.round(3))
+
+    # ---- Image-level summary (original view) ----
+    st.subheader("Image-level summary")
 
     baseline_mae = val["defocus_AE"].mean()
     corrected_mae = val["corrected_AE"].mean()
@@ -165,12 +257,12 @@ elif page == "Validation":
 
     c1.metric(
         "Defocus MAE reduction",
-        f"{reduction:.2f}%"
+        f"{reduction:.1f}%"
     )
 
     c2.metric(
-        "Benchmark improvement",
-        f"+{improvement:.2f} points"
+        "Benchmark score change",
+        f"{improvement:+.2f} points"
     )
 
     comparison = pd.DataFrame({
@@ -209,7 +301,7 @@ elif page == "Validation":
         ax.set_axisbelow(True)
 
     axes[0].set_ylim(
-        0, max(baseline_mae, corrected_mae)*1.2
+        0, max(baseline_mae, corrected_mae) * 1.2
     )
 
     axes[1].set_ylim(0, 110)
@@ -222,13 +314,14 @@ elif page == "Validation":
     st.subheader("Scientific interpretation")
 
     st.write(
-        "Median bias correction improves defocus "
-        "estimation on 32 held-out simulated images."
+        f"Median bias correction reduced the defocus error in {n_improved} "
+        f"of {n_groups} held-out simulated groups ({len(val)} images)."
     )
 
     st.info(
-        "These are independent simulation results, "
-        "not official hackathon ground-truth scores."
+        "These are held-out results from the same simulator used for "
+        "calibration, not official hackathon ground-truth scores and "
+        "not a test on experimental data."
     )
 
     st.download_button(
@@ -238,16 +331,15 @@ elif page == "Validation":
         "text/csv"
     )
 
-
 elif page == "AI Scientific Assistant":
     if shared_input is not None:
-        render_visual_diagnostics(preferred_mode="ai",shared_input=shared_input)
+        render_visual_diagnostics(preferred_mode="ai", shared_input=shared_input)
     else:
         from ai_science import render_ai_science
         render_ai_science()
 
 elif page == "Advanced Lattice Analysis":
-    render_visual_diagnostics(preferred_mode="lattice",shared_input=shared_input)
+    render_visual_diagnostics(preferred_mode="lattice", shared_input=shared_input)
 
 elif page == "AI Visual Diagnostics":
     render_visual_diagnostics(shared_input=shared_input)
@@ -271,12 +363,13 @@ elif page == "Methodology":
     )
 
     st.latex(
-        r"\hat{b}=-0.9678228692\,nm"
+        r"\hat{b}=-0.97\,nm"
     )
 
     st.write(
         "The correction was estimated using 64 calibration "
-        "images and evaluated on 32 held-out images."
+        "images (16 groups) and evaluated on 32 held-out "
+        "images (8 groups)."
     )
 
     st.subheader("Part B: Diffraction analysis")
@@ -296,7 +389,13 @@ elif page == "Methodology":
     st.write(
         "Gaussian adaptive refitting did not outperform "
         "bias correction alone. Official challenge accuracy "
-        "is unknown. Live raw-image CTF fitting is not enabled."
+        "is unknown. The raw-image CTF fit in the diagnostics "
+        "view is exploratory and has not been validated; the "
+        "bias correction applies only to the original calibrated "
+        "estimator. One held-out group with astigmatism larger "
+        "than its defocus was fitted incorrectly, and the bias "
+        "correction does not repair such failures. Diffraction "
+        "accuracy has not yet been validated against ground truth."
     )
 
     st.subheader("Research references")
